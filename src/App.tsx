@@ -331,9 +331,15 @@ export default function App() {
     check();
     window.addEventListener('resize', check);
     window.addEventListener('orientationchange', check);
+    document.addEventListener('fullscreenchange', check);
+    document.addEventListener('webkitfullscreenchange', check);
+    document.addEventListener('msfullscreenchange', check);
     return () => {
       window.removeEventListener('resize', check);
       window.removeEventListener('orientationchange', check);
+      document.removeEventListener('fullscreenchange', check);
+      document.removeEventListener('webkitfullscreenchange', check);
+      document.removeEventListener('msfullscreenchange', check);
     };
   }, []);
 
@@ -824,22 +830,67 @@ export default function App() {
 
   const requestImmersiveFullscreen = () => {
     try {
-      const docEl = document.documentElement as HTMLElement & {
-        requestFullscreen?: (opts?: FullscreenOptions) => Promise<void>;
-        webkitRequestFullscreen?: () => Promise<void>;
+      const doc = document as Document & {
+        webkitFullscreenElement?: Element | null;
+        msFullscreenElement?: Element | null;
       };
-      if (!document.fullscreenElement) {
+      const docEl = document.documentElement as HTMLElement & {
+        requestFullscreen?: (opts?: FullscreenOptions) => Promise<void> | void;
+        webkitRequestFullscreen?: () => Promise<void> | void;
+        msRequestFullscreen?: () => Promise<void> | void;
+      };
+      const isFs = Boolean(
+        doc.fullscreenElement || doc.webkitFullscreenElement || doc.msFullscreenElement,
+      );
+      if (!isFs) {
         if (docEl.requestFullscreen) {
-          docEl.requestFullscreen({ navigationUI: 'hide' } as FullscreenOptions).catch(() => {
-            docEl.requestFullscreen?.().catch(() => {});
-          });
+          try {
+            const res = docEl.requestFullscreen({ navigationUI: 'hide' } as FullscreenOptions);
+            if (res && typeof (res as Promise<void>).catch === 'function') {
+              (res as Promise<void>).catch(() => {
+                try {
+                  const fallback = docEl.requestFullscreen?.();
+                  if (fallback && typeof (fallback as Promise<void>).catch === 'function') {
+                    (fallback as Promise<void>).catch(() => {});
+                  }
+                } catch {
+                  // ignore
+                }
+              });
+            }
+          } catch {
+            try {
+              const fallback = docEl.requestFullscreen();
+              if (fallback && typeof (fallback as Promise<void>).catch === 'function') {
+                (fallback as Promise<void>).catch(() => {});
+              }
+            } catch {
+              // ignore
+            }
+          }
         } else if (docEl.webkitRequestFullscreen) {
-          docEl.webkitRequestFullscreen().catch(() => {});
+          const res = docEl.webkitRequestFullscreen();
+          if (res && typeof (res as Promise<void>).catch === 'function') {
+            (res as Promise<void>).catch(() => {});
+          }
+        } else if (docEl.msRequestFullscreen) {
+          const res = docEl.msRequestFullscreen();
+          if (res && typeof (res as Promise<void>).catch === 'function') {
+            (res as Promise<void>).catch(() => {});
+          }
         }
       }
-      if (settings.orientation === 'landscape') {
-        applyOrientationPreference('landscape');
+      if (settings.orientation === 'landscape' || settings.orientation === 'auto') {
+        const scr = window.screen as unknown as {
+          orientation?: { lock?: (mode: string) => Promise<void> };
+        };
+        if (scr?.orientation?.lock) {
+          scr.orientation.lock('landscape').catch(() => {});
+        }
       }
+      engineRef.current?.triggerResize();
+      window.setTimeout(() => engineRef.current?.triggerResize(), 120);
+      window.setTimeout(() => engineRef.current?.triggerResize(), 350);
     } catch {
       // Ignore fullscreen denial in restricted browsers
     }
@@ -1202,7 +1253,7 @@ export default function App() {
               setNameInputDraft(playerName);
               setPlayerNameConfirmed(false);
             }}
-            className="fixed top-3 left-3 sm:left-4 z-40 px-3 py-1.5 rounded-full border border-[rgba(156,214,196,0.34)] bg-[rgba(8,14,15,0.78)] hover:bg-[rgba(18,30,29,0.92)] text-xs font-semibold text-[#dceee8] cursor-pointer"
+            className={`fixed top-3 ${settings.language === 'ar' ? 'right-3 sm:right-4' : 'left-3 sm:left-4'} z-40 px-3 py-1.5 rounded-full border border-[rgba(156,214,196,0.34)] bg-[rgba(8,14,15,0.78)] hover:bg-[rgba(18,30,29,0.92)] text-xs font-semibold text-[#dceee8] cursor-pointer`}
           >
             {settings.language === 'ar' ? `اللاعب: ${playerName}` : `Player: ${playerName}`}
           </button>
@@ -1214,12 +1265,14 @@ export default function App() {
             onStartGame={() => handleStartNewGame(false)}
             hasCheckpoint={hud.hasCheckpoint}
             onContinueGame={() => {
+              requestImmersiveFullscreen();
               audioRef.current?.unlock();
               if (engineRef.current?.resumeFromCheckpoint()) {
                 setScreen('playing');
               }
             }}
             onOpenMultiplayer={() => {
+              requestImmersiveFullscreen();
               audioRef.current?.unlock();
               audioRef.current?.playUiTick();
               setMpError(null);
