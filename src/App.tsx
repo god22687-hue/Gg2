@@ -8,6 +8,8 @@ import {
   CLUE_NOTES,
   ClueNoteData,
   DEFAULT_F_KEY_BINDINGS,
+  DEFAULT_MOVE_KEY_BINDINGS,
+  detectDevicePerformanceTier,
   F_KEYS,
   FKeyAction,
   FKeyCode,
@@ -16,6 +18,7 @@ import {
   Language,
   MAX_INVENTORY_SLOTS,
   MAX_SURVIVAL_DAYS,
+  MoveKeyBindings,
   OrientationMode,
   ScreenMode,
   STRINGS,
@@ -57,20 +60,44 @@ function loadFKeyBindings(): Record<FKeyCode, FKeyAction> {
   }
 }
 
+const AUTO_TIER = detectDevicePerformanceTier();
+
+const SETTINGS_STORAGE_KEY = 'lastward_phase3_settings_v1';
+
+function loadSavedMoveKeys(): MoveKeyBindings {
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_MOVE_KEY_BINDINGS };
+    const parsed = JSON.parse(raw) as Partial<GameSettings>;
+    if (parsed.moveKeyBindings) return { ...DEFAULT_MOVE_KEY_BINDINGS, ...parsed.moveKeyBindings };
+    return { ...DEFAULT_MOVE_KEY_BINDINGS };
+  } catch {
+    return { ...DEFAULT_MOVE_KEY_BINDINGS };
+  }
+}
+
 const DEFAULT_SETTINGS: GameSettings = {
   language: 'ar',
   sensitivity: 1.0,
   masterVolume: 0.85,
+  musicVolume: 0.85,
+  micVolume: 0.9,
+  reactionsVolume: 0.85,
   muted: false,
-  graphics: 'high',
-  targetFps: 60,
+  graphics: AUTO_TIER.graphics,
+  targetFps: AUTO_TIER.targetFps,
   smartPerformance: true,
+  lowEndMode: AUTO_TIER.lowEndMode,
+  autoQuality: true,
   orientation: 'landscape',
   controlMode: 'touch',
   showTouchControls: true,
   customIntroName: null,
   customBgmName: null,
   fKeyBindings: loadFKeyBindings(),
+  crosshairShape: 'dot',
+  crosshairSize: 20,
+  moveKeyBindings: loadSavedMoveKeys(),
 };
 
 const INITIAL_HUD: HudSnapshot = {
@@ -132,7 +159,7 @@ const INITIAL_HUD: HudSnapshot = {
   currentFps: 60,
   bossActive: false,
   bossHp: 0,
-  bossMaxHp: 420,
+  bossMaxHp: 15,
   bossNameAr: 'الغوريلا السوداء',
   bossNameEn: 'BLACK GORILLA',
   roofDoorPushProgress: 0,
@@ -201,6 +228,19 @@ const INITIAL_HUD: HudSnapshot = {
   powerRoute: 'balanced',
   hasCheckpoint: false,
   visitorFlash: false,
+  introCrossFade: 0,
+  awakeningSkipVisible: false,
+  zombieRestMode: false,
+  zombieRestSecondsLeft: 300,
+  bossPurplePhase: false,
+  slowMoActive: false,
+  nearbyRobot: null,
+  robotStorageOpen: null,
+  robotBandagingProgress: 0,
+  nearbyGiveTargetId: null,
+  nearbyGiveTargetName: null,
+  shoveFlashAlpha: 0,
+  smartCrosshairTarget: 'none',
 };
 
 export default function App() {
@@ -210,6 +250,27 @@ export default function App() {
   const mpRef = useRef<MultiplayerManager | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
+  const [playerName, setPlayerName] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('lastward_player_name_v1') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [nameInputDraft, setNameInputDraft] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('lastward_player_name_v1') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [playerNameConfirmed, setPlayerNameConfirmed] = useState<boolean>(() => {
+    try {
+      return Boolean((window.localStorage.getItem('lastward_player_name_v1') || '').trim());
+    } catch {
+      return false;
+    }
+  });
   const [screen, setScreen] = useState<ScreenMode>('menu');
   const [settings, setSettings] = useState<GameSettings>(DEFAULT_SETTINGS);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
@@ -227,6 +288,7 @@ export default function App() {
   const [mpMicMode, setMpMicMode] = useState<'team' | 'radio'>('team');
   const [mpIntercomOn, setMpIntercomOn] = useState(false);
   const [mpSpeakerOn, setMpSpeakerOn] = useState(true);
+  const [mpWeakNet, setMpWeakNet] = useState<{ weak: boolean; left: number }>({ weak: false, left: 60 });
   const [activeNote, setActiveNote] = useState<ClueNoteData>(CLUE_NOTES.note_406);
   const [activeKeypad, setActiveKeypad] = useState<ActiveKeypadData>({
     doorId: 'door_406',
@@ -598,15 +660,40 @@ export default function App() {
       },
     });
     engineRef.current = engine;
+    engine.setLowEndMode(DEFAULT_SETTINGS.lowEndMode);
+    engine.setGraphics(DEFAULT_SETTINGS.graphics);
     engine.setPerformanceProfile(DEFAULT_SETTINGS.targetFps, DEFAULT_SETTINGS.smartPerformance);
+    engine.setMoveKeyBindings(DEFAULT_SETTINGS.moveKeyBindings);
+    audio.setMusicVolume(DEFAULT_SETTINGS.musicVolume);
+    audio.setReactionsVolume(DEFAULT_SETTINGS.reactionsVolume);
 
     const mp = new MultiplayerManager({
       onStatusChange: (status, err) => {
         setMpStatus(status);
         setMpError(err ?? null);
         if (status === 'idle' || status === 'error') {
+          setMpWeakNet({ weak: false, left: 60 });
           engine.clearRemotePlayers();
+          if (err === 'network_timeout' || err === 'kicked') {
+            setScreen('menu');
+            setPaused(false);
+            setActiveModal(err === 'kicked' ? 'multiplayer' : 'none');
+            setToastText(
+              err === 'kicked'
+                ? langRef.current === 'ar'
+                  ? 'تمت إزالتك من الغرفة بواسطة المضيف'
+                  : 'You were removed from the room by the host'
+                : langRef.current === 'ar'
+                  ? 'انقطع الاتصال لمدة دقيقة — تم إخراجك للقائمة'
+                  : 'Disconnected for 1 min — returned to menu',
+            );
+            if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+            toastTimerRef.current = window.setTimeout(() => setToastText(null), 4000);
+          }
         }
+      },
+      onWeakNetworkChange: (weak, secondsLeft) => {
+        setMpWeakNet({ weak, left: secondsLeft });
       },
       onMembersChange: (members, selfId, code, isHost) => {
         setMpMembers(members);
@@ -699,10 +786,15 @@ export default function App() {
     setSettings((prev) => {
       const next = { ...prev, ...patch };
       audioRef.current?.setVolume(next.masterVolume);
+      audioRef.current?.setMusicVolume(next.musicVolume);
+      audioRef.current?.setReactionsVolume(next.reactionsVolume);
       audioRef.current?.setMuted(next.muted);
+      mpRef.current?.setVoiceVolume(next.muted ? 0 : next.micVolume);
       engineRef.current?.setSensitivity(next.sensitivity);
+      engineRef.current?.setLowEndMode(next.lowEndMode);
       engineRef.current?.setGraphics(next.graphics);
       engineRef.current?.setPerformanceProfile(next.targetFps, next.smartPerformance);
+      if (patch.moveKeyBindings) engineRef.current?.setMoveKeyBindings(next.moveKeyBindings);
       if (patch.controlMode) engineRef.current?.setControlMode(patch.controlMode);
       if (patch.orientation) applyOrientationPreference(patch.orientation);
       if (patch.fKeyBindings) {
@@ -710,6 +802,20 @@ export default function App() {
           window.localStorage.setItem(FKEY_STORAGE_KEY, JSON.stringify(next.fKeyBindings));
         } catch {
           // ignore storage quota errors
+        }
+      }
+      if (patch.moveKeyBindings || patch.crosshairShape || patch.crosshairSize !== undefined) {
+        try {
+          window.localStorage.setItem(
+            SETTINGS_STORAGE_KEY,
+            JSON.stringify({
+              moveKeyBindings: next.moveKeyBindings,
+              crosshairShape: next.crosshairShape,
+              crosshairSize: next.crosshairSize,
+            }),
+          );
+        } catch {
+          // ignore
         }
       }
       return next;
@@ -849,15 +955,15 @@ export default function App() {
 
   return (
     <div
-      className="fixed top-0 left-0 w-screen h-screen overflow-hidden bg-[#050505] select-none touch-none overscroll-none"
+      className="fixed top-0 left-0 w-[100vw] h-[100dvh] overflow-hidden bg-[#000000] select-none touch-none overscroll-none"
       style={{
         position: 'fixed',
         top: 0,
         left: 0,
         width: '100vw',
-        height: '100vh',
+        height: '100dvh',
         overflow: 'hidden',
-        backgroundColor: '#050505',
+        backgroundColor: '#000000',
         touchAction: 'none',
         overscrollBehavior: 'none',
       }}
@@ -872,13 +978,13 @@ export default function App() {
       {/* Isolated Full-Viewport WebGL Canvas */}
       <div
         ref={canvasMountRef}
-        className="fixed top-0 left-0 w-screen h-screen overflow-hidden touch-none overscroll-none"
+        className="fixed top-0 left-0 w-[100vw] h-[100dvh] overflow-hidden touch-none overscroll-none"
         style={{
           position: 'fixed',
           top: 0,
           left: 0,
           width: '100vw',
-          height: '100vh',
+          height: '100dvh',
           overflow: 'hidden',
           touchAction: 'none',
           overscrollBehavior: 'none',
@@ -968,7 +1074,7 @@ export default function App() {
       {warming && (
         <div
           dir={settings.language === 'ar' ? 'rtl' : 'ltr'}
-          className="fixed inset-0 z-[90] flex flex-col items-center justify-center bg-[#050505] px-6 text-center"
+          className="fixed inset-0 z-[90] flex flex-col items-center justify-center bg-[#000000] px-6 text-center"
         >
           <h2 className="font-display text-2xl sm:text-4xl font-bold text-[#eef4f1] mb-2">
             {strings.titleAr}
@@ -990,19 +1096,25 @@ export default function App() {
         </div>
       )}
 
-      {/* 18-Second Cinematic Intro Overlay (Karaoke Sync) */}
+      {/* 18-Second Cinematic Intro Overlay (Karaoke Sync) + Smooth Cross-Fade */}
       {screen === 'intro' && (
-        <IntroOverlay
-          strings={strings}
-          language={settings.language}
-          onSkip={() => engineRef.current?.skipIntro()}
-        />
+        <>
+          <div
+            className="fixed inset-0 z-[28] pointer-events-none bg-black"
+            style={{ opacity: Math.max(0, Math.min(1, hud.introCrossFade)) }}
+          />
+          <IntroOverlay
+            strings={strings}
+            language={settings.language}
+            onSkip={() => engineRef.current?.skipIntro()}
+          />
+        </>
       )}
 
       {/* Awakening Eyelid Shutter Vignette */}
       {screen === 'awakening' && <EyelidOverlay openAmount={hud.eyelidOpen} />}
 
-      {screen === 'awakening' && (
+      {screen === 'awakening' && hud.awakeningSkipVisible && (
         <button
           type="button"
           onClick={() => engineRef.current?.skipAwakening()}
@@ -1012,40 +1124,122 @@ export default function App() {
         </button>
       )}
 
+      {/* Mandatory Player Name Entry Gate (shown FIRST before Single Player / Multiplayer menu!) */}
+      {screen === 'menu' && !playerNameConfirmed && (
+        <div
+          dir={settings.language === 'ar' ? 'rtl' : 'ltr'}
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#000000]/96 px-4 text-center"
+        >
+          <div className="w-full max-w-sm rounded-xl border border-[rgba(156,214,196,0.34)] bg-[#0b1213] p-6 shadow-2xl space-y-5">
+            <div className="space-y-1.5">
+              <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#eef4f1]">
+                {strings.titleAr}
+              </h1>
+              <p className="font-mono-num text-[11px] tracking-[0.28em] text-[#7ef0ce]">
+                {strings.subtitleEn}
+              </p>
+            </div>
+            <div className="space-y-2 text-start">
+              <label className="text-xs sm:text-sm font-bold text-[#dcebe6] block">
+                {settings.language === 'ar'
+                  ? 'أدخل اسمك للمتابعة (مطلوب)'
+                  : 'Enter Your Name to Continue (Required)'}
+              </label>
+              <input
+                type="text"
+                maxLength={14}
+                autoFocus
+                value={nameInputDraft}
+                onChange={(e) => setNameInputDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && nameInputDraft.trim().length > 0) {
+                    const clean = nameInputDraft.trim().slice(0, 14);
+                    setPlayerName(clean);
+                    setPlayerNameConfirmed(true);
+                    try {
+                      window.localStorage.setItem('lastward_player_name_v1', clean);
+                    } catch {
+                      // ignore
+                    }
+                    audioRef.current?.unlock();
+                    audioRef.current?.playUiTick();
+                  }
+                }}
+                placeholder={settings.language === 'ar' ? 'مثال: أحمد' : 'e.g. Alex'}
+                className="w-full h-11 px-3.5 rounded border border-[rgba(126,240,206,0.45)] bg-[#060b0c] text-sm text-[#eef6f3] placeholder-[#526660] outline-none focus:border-[#7ef0ce]"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={nameInputDraft.trim().length === 0}
+              onClick={() => {
+                const clean = nameInputDraft.trim().slice(0, 14);
+                if (!clean) return;
+                setPlayerName(clean);
+                setPlayerNameConfirmed(true);
+                try {
+                  window.localStorage.setItem('lastward_player_name_v1', clean);
+                } catch {
+                  // ignore
+                }
+                audioRef.current?.unlock();
+                audioRef.current?.playUiTick();
+              }}
+              className="w-full h-11 rounded border border-[rgba(126,240,206,0.68)] bg-[rgba(26,92,72,0.72)] hover:bg-[rgba(34,116,92,0.85)] disabled:opacity-40 text-[#f2fff9] font-bold text-sm cursor-pointer transition-all"
+            >
+              {settings.language === 'ar' ? 'متابعة إلى القائمة' : 'Continue to Menu'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Menu (RTL Arabic, SPA) */}
-      {screen === 'menu' && (
-        <MainMenuOverlay
-          strings={strings}
-          language={settings.language}
-          muted={settings.muted}
-          onToggleMute={() => updateSettings({ muted: !settings.muted })}
-          onStartGame={() => handleStartNewGame(false)}
-          hasCheckpoint={hud.hasCheckpoint}
-          onContinueGame={() => {
-            audioRef.current?.unlock();
-            if (engineRef.current?.resumeFromCheckpoint()) {
-              setScreen('playing');
-            }
-          }}
-          onOpenMultiplayer={() => {
-            audioRef.current?.unlock();
-            audioRef.current?.playUiTick();
-            setMpError(null);
-            setActiveModal('multiplayer');
-          }}
-          onOpenSettings={() => {
-            audioRef.current?.playUiTick();
-            setActiveModal('settings');
-          }}
-          onOpenControlMode={() => {
-            audioRef.current?.playUiTick();
-            setActiveModal('control_mode');
-          }}
-          onOpenControls={() => {
-            audioRef.current?.playUiTick();
-            setActiveModal('controls');
-          }}
-        />
+      {screen === 'menu' && playerNameConfirmed && (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              setNameInputDraft(playerName);
+              setPlayerNameConfirmed(false);
+            }}
+            className="fixed top-3 left-3 sm:left-4 z-40 px-3 py-1.5 rounded-full border border-[rgba(156,214,196,0.34)] bg-[rgba(8,14,15,0.78)] hover:bg-[rgba(18,30,29,0.92)] text-xs font-semibold text-[#dceee8] cursor-pointer"
+          >
+            {settings.language === 'ar' ? `اللاعب: ${playerName}` : `Player: ${playerName}`}
+          </button>
+          <MainMenuOverlay
+            strings={strings}
+            language={settings.language}
+            muted={settings.muted}
+            onToggleMute={() => updateSettings({ muted: !settings.muted })}
+            onStartGame={() => handleStartNewGame(false)}
+            hasCheckpoint={hud.hasCheckpoint}
+            onContinueGame={() => {
+              audioRef.current?.unlock();
+              if (engineRef.current?.resumeFromCheckpoint()) {
+                setScreen('playing');
+              }
+            }}
+            onOpenMultiplayer={() => {
+              audioRef.current?.unlock();
+              audioRef.current?.playUiTick();
+              setMpError(null);
+              setActiveModal('multiplayer');
+            }}
+            onOpenSettings={() => {
+              audioRef.current?.playUiTick();
+              setActiveModal('settings');
+            }}
+            onOpenControlMode={() => {
+              audioRef.current?.playUiTick();
+              setActiveModal('control_mode');
+            }}
+            onOpenControls={() => {
+              audioRef.current?.playUiTick();
+              setActiveModal('controls');
+            }}
+            onToggleFullscreen={requestImmersiveFullscreen}
+          />
+        </>
       )}
 
       {/* Minimal Top HUD + Diegetic Floor/Wing Plaque */}
@@ -1148,39 +1342,43 @@ export default function App() {
                 )}
               </div>
             )}
-            {/* Subtle 45:00 Statue / Zombie Awakening Timer */}
-            <div
-              dir="ltr"
-              className="px-2 py-0.5 rounded border text-[9px] sm:text-[10px] font-mono-num font-bold tracking-wider whitespace-nowrap"
-              style={{
-                backgroundColor: hud.zombieActive ? 'rgba(64,8,8,0.78)' : 'rgba(6,11,12,0.52)',
-                borderColor: hud.zombieActive ? 'rgba(248,88,88,0.65)' : 'rgba(182,200,194,0.18)',
-                color: hud.zombieActive ? '#ff9d98' : '#b7cbc4',
-              }}
-            >
-              {hud.zombieActive
-                ? settings.language === 'ar'
-                  ? '⚠ الزومبي يطاردكم'
-                  : '⚠ ZOMBIE ACTIVE'
-                : `${String(Math.floor(hud.zombieSecondsLeft / 60)).padStart(2, '0')}:${String(hud.zombieSecondsLeft % 60).padStart(2, '0')}`}
-            </div>
-            {/* Small Red Gorilla Boss HP Bar (Top-Center for all players) */}
+            {/* Sky-Blue 5:00 Zombie Safe Rest Countdown ONLY (45-min timer lives strictly on the wristwatch!) */}
+            {hud.zombieRestMode && (
+              <div
+                dir="ltr"
+                className="px-2.5 py-0.5 rounded border border-[rgba(56,189,248,0.65)] bg-[rgba(8,47,73,0.78)] text-[10px] sm:text-[11px] font-mono-num font-bold tracking-wider text-[#bae6fd] whitespace-nowrap"
+              >
+                {`${String(Math.floor(hud.zombieRestSecondsLeft / 60)).padStart(2, '0')}:${String(hud.zombieRestSecondsLeft % 60).padStart(2, '0')}`}
+              </div>
+            )}
+            {/* Gorilla Boss HP Bar (Red -> Purple at <= 25% HP / <= 4 hits) */}
             {hud.bossActive && (
               <div
                 dir={settings.language === 'ar' ? 'rtl' : 'ltr'}
-                className="flex flex-col items-center gap-0.5 px-2.5 py-1 rounded border border-[rgba(220,56,56,0.55)] bg-[rgba(18,4,4,0.78)]"
+                className="flex flex-col items-center gap-0.5 px-2.5 py-1 rounded border transition-colors"
+                style={{
+                  borderColor: hud.bossPurplePhase ? 'rgba(192,132,252,0.78)' : 'rgba(220,56,56,0.55)',
+                  backgroundColor: hud.bossPurplePhase ? 'rgba(46,12,72,0.82)' : 'rgba(18,4,4,0.78)',
+                }}
               >
-                <div className="w-40 sm:w-52 flex items-center justify-between text-[9px] sm:text-[10px] font-bold text-[#ffd2ce]">
+                <div
+                  className="w-40 sm:w-52 flex items-center justify-between text-[9px] sm:text-[10px] font-bold"
+                  style={{ color: hud.bossPurplePhase ? '#f3e8ff' : '#ffd2ce' }}
+                >
                   <span>{settings.language === 'ar' ? hud.bossNameAr : hud.bossNameEn}</span>
                   <span className="font-mono-num">
                     {Math.max(0, hud.bossHp)}/{hud.bossMaxHp}
                   </span>
                 </div>
-                <div className="w-40 sm:w-52 h-1.5 rounded-full bg-[rgba(40,6,6,0.92)] overflow-hidden">
+                <div
+                  className="w-40 sm:w-52 h-1.5 rounded-full overflow-hidden"
+                  style={{ backgroundColor: hud.bossPurplePhase ? 'rgba(28,6,48,0.92)' : 'rgba(40,6,6,0.92)' }}
+                >
                   <div
-                    className="h-full bg-[#dc2626] transition-all duration-150"
+                    className="h-full transition-all duration-150"
                     style={{
                       width: `${Math.max(0, Math.min(100, (hud.bossHp / Math.max(1, hud.bossMaxHp)) * 100))}%`,
+                      backgroundColor: hud.bossPurplePhase ? '#a855f7' : '#dc2626',
                     }}
                   />
                 </div>
@@ -1267,20 +1465,69 @@ export default function App() {
         </div>
       )}
 
-      {/* Minimal Center Reticle */}
-      {isPlayingActive && (
-        <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 pointer-events-none">
-          <div
-            className="rounded-full transition-all duration-150"
-            style={{
-              width: hud.prompt ? 9 : 4,
-              height: hud.prompt ? 9 : 4,
-              backgroundColor: hud.prompt ? '#8af0be' : 'rgba(224,236,232,0.56)',
-              boxShadow: hud.prompt ? '0 0 10px rgba(100,240,175,0.65)' : '0 0 4px rgba(0,0,0,0.8)',
-            }}
-          />
+      {/* Crimson Screen Flash on Friend Shove / Hit */}
+      {isPlayingActive && hud.shoveFlashAlpha > 0.01 && (
+        <div
+          className="fixed inset-0 z-25 pointer-events-none transition-opacity duration-75"
+          style={{
+            background: `radial-gradient(circle, transparent 42%, rgba(220,28,28,${(hud.shoveFlashAlpha * 0.95).toFixed(3)}) 100%)`,
+          }}
+        />
+      )}
+
+      {/* Weak Network Small Auto-Reconnect Badge (60s Countdown) */}
+      {mpWeakNet.weak && (
+        <div
+          dir={settings.language === 'ar' ? 'rtl' : 'ltr'}
+          className="fixed top-2 left-1/2 -translate-x-1/2 z-[60] pointer-events-none flex items-center gap-1.5 px-2.5 py-0.5 rounded border border-[rgba(255,190,92,0.55)] bg-[rgba(24,14,4,0.86)] text-[10px] font-semibold text-[#ffd894] whitespace-nowrap"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-[#ffb84d] animate-pulse shrink-0" />
+          <span>
+            {settings.language === 'ar'
+              ? `النت ضعيف... (${mpWeakNet.left}ث)`
+              : `Weak network... (${mpWeakNet.left}s)`}
+          </span>
         </div>
       )}
+
+      {/* Smart Reactive Center Crosshair (5 shapes + customizable size 1..100, default 20) */}
+      {isPlayingActive && (() => {
+        const px = Math.max(4, Math.round(4 + (settings.crosshairSize / 100) * 44));
+        const activeTarget = hud.smartCrosshairTarget !== 'none' || Boolean(hud.prompt);
+        const color =
+          hud.smartCrosshairTarget === 'ally'
+            ? '#7ce6ff'
+            : hud.smartCrosshairTarget === 'robot'
+              ? '#ffd26a'
+              : activeTarget
+                ? '#8af0be'
+                : 'rgba(232,242,238,0.72)';
+        const glow = activeTarget ? `drop-shadow(0 0 6px ${color})` : 'drop-shadow(0 0 2px rgba(0,0,0,0.9))';
+        const shape = settings.crosshairShape;
+        return (
+          <div
+            className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 pointer-events-none transition-transform duration-100"
+            style={{ transform: `translate(-50%, -50%) scale(${activeTarget ? 1.18 : 1.0})`, filter: glow }}
+          >
+            <svg width={px} height={px} viewBox="0 0 40 40" fill="none">
+              {shape === 'dot' && <circle cx="20" cy="20" r="6" fill={color} />}
+              {shape === 'circle' && <circle cx="20" cy="20" r="14" stroke={color} strokeWidth="3.5" />}
+              {shape === 'triangle' && (
+                <polygon points="20,5 35,33 5,33" stroke={color} strokeWidth="3.2" fill="none" strokeLinejoin="round" />
+              )}
+              {shape === 'half_triangle' && (
+                <polyline points="6,28 20,10 34,28" stroke={color} strokeWidth="3.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+              )}
+              {shape === 'cross' && (
+                <>
+                  <line x1="20" y1="4" x2="20" y2="36" stroke={color} strokeWidth="3.2" strokeLinecap="round" />
+                  <line x1="4" y1="20" x2="36" y2="20" stroke={color} strokeWidth="3.2" strokeLinecap="round" />
+                </>
+              )}
+            </svg>
+          </div>
+        );
+      })()}
 
       {/* Transient Notification Message */}
       {toastText && screen === 'playing' && (
@@ -1356,7 +1603,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Banished After 5 Deaths Waiting Overlay */}
+      {/* Banished After 9 Deaths Waiting Overlay */}
       {screen === 'playing' && hud.banished && (
         <div
           dir={settings.language === 'ar' ? 'rtl' : 'ltr'}
@@ -1364,7 +1611,9 @@ export default function App() {
         >
           <div className="flex flex-col items-center gap-2 px-6 py-5 rounded-xl border border-[rgba(82,240,200,0.5)] bg-[rgba(8,22,20,0.9)]">
             <span className="text-base font-bold text-[#dffbf2]">
-              {settings.language === 'ar' ? 'طُردت مؤقتًا (5/5 وفيات)' : 'Temporarily Banished (5/5 Deaths)'}
+              {settings.language === 'ar'
+                ? `طُردت مؤقتًا (${Math.min(9, hud.mpDeaths)}/9 وفيات)`
+                : `Temporarily Banished (${Math.min(9, hud.mpDeaths)}/9 Deaths)`}
             </span>
             <span className="text-xs text-[#9de6d1] font-mono-num">
               {settings.language === 'ar'
@@ -1414,6 +1663,124 @@ export default function App() {
               type="button"
               onClick={() => engineRef.current?.safeBoxDeposit()}
               className="w-full py-2 rounded-lg bg-[#1d6e5a] hover:bg-[#23856d] text-white text-xs font-bold cursor-pointer"
+            >
+              {settings.language === 'ar' ? 'إيداع الأداة المحددة' : 'Deposit Selected Item'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Companion Robot 3s Auto-Bandage Progress Bar */}
+      {screen === 'playing' && hud.robotBandagingProgress > 0 && (
+        <div
+          dir={settings.language === 'ar' ? 'rtl' : 'ltr'}
+          className="fixed bottom-32 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex flex-col items-center gap-1 px-3 py-1.5 rounded bg-[rgba(8,36,24,0.86)] border border-[rgba(56,245,150,0.55)]"
+        >
+          <span className="text-[11px] font-bold text-[#a7f3d0] whitespace-nowrap">
+            {settings.language === 'ar' ? 'الروبوت يضمّد جروحك...' : 'Robot bandaging you...'}
+          </span>
+          <div className="w-36 h-1.5 rounded-full bg-[rgba(6,24,16,0.9)] overflow-hidden">
+            <div
+              className="h-full bg-[#34d399] transition-all duration-100"
+              style={{ width: `${Math.min(100, Math.round(hud.robotBandagingProgress * 100))}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* 1m Interactive Companion Robot Controls */}
+      {isPlayingActive && hud.nearbyRobot && !hud.robotStorageOpen && (
+        <div
+          dir={settings.language === 'ar' ? 'rtl' : 'ltr'}
+          className="fixed bottom-24 left-1/2 -translate-x-1/2 z-30 pointer-events-auto flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[rgba(110,218,210,0.42)] bg-[rgba(6,16,20,0.86)]"
+        >
+          <span className="text-[10px] font-bold text-[#d8f6f2] px-1 whitespace-nowrap">
+            {settings.language === 'ar' ? hud.nearbyRobot.nameAr : hud.nearbyRobot.nameEn}
+          </span>
+          {hud.nearbyRobot.poweredOn && !hud.nearbyRobot.ownedByMe ? (
+            <span className="text-[10px] text-[#fbbf24] px-1 whitespace-nowrap">
+              {settings.language === 'ar' ? `مملوك: ${hud.nearbyRobot.ownerName ?? ''}` : `Owner: ${hud.nearbyRobot.ownerName ?? ''}`}
+            </span>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.toggleRobotFollow(hud.nearbyRobot!.id)}
+                className="px-2 py-1 rounded border border-[rgba(94,234,212,0.55)] bg-[rgba(16,62,56,0.8)] text-[10px] font-bold text-[#ccfbf1] cursor-pointer whitespace-nowrap"
+              >
+                {!hud.nearbyRobot.poweredOn
+                  ? settings.language === 'ar' ? 'تشغيل' : 'Power On'
+                  : hud.nearbyRobot.followPaused
+                    ? settings.language === 'ar' ? 'فك القيد' : 'Follow'
+                    : settings.language === 'ar' ? 'إيقاف الملاحقة' : 'Stay'}
+              </button>
+              <button
+                type="button"
+                disabled={!hud.nearbyRobot.hasTape && !hud.nearbyRobot.canInsertTape}
+                onClick={() => engineRef.current?.toggleRobotTape(hud.nearbyRobot!.id)}
+                className="px-2 py-1 rounded border border-[rgba(250,204,21,0.5)] bg-[rgba(66,48,12,0.8)] text-[10px] font-bold text-[#fef08a] cursor-pointer whitespace-nowrap disabled:opacity-40"
+              >
+                {hud.nearbyRobot.hasTape
+                  ? settings.language === 'ar' ? 'سحب الشريط' : 'Eject Tape'
+                  : settings.language === 'ar' ? 'إدخال الشريط' : 'Insert Tape'}
+              </button>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.openRobotStorage(hud.nearbyRobot!.id)}
+                className="px-2 py-1 rounded border border-[rgba(56,189,248,0.55)] bg-[rgba(12,50,74,0.8)] text-[10px] font-bold text-[#bae6fd] cursor-pointer whitespace-nowrap"
+              >
+                {settings.language === 'ar'
+                  ? `تخزين (${hud.nearbyRobot.storageCount}/10)`
+                  : `Storage (${hud.nearbyRobot.storageCount}/10)`}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Companion Robot 10-Slot Storage Modal */}
+      {screen === 'playing' && hud.robotStorageOpen && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 pointer-events-auto">
+          <div
+            dir={settings.language === 'ar' ? 'rtl' : 'ltr'}
+            className="w-[330px] max-h-[85vh] modal-scroll rounded-xl border border-[rgba(94,234,212,0.48)] bg-[rgba(8,18,22,0.95)] p-4 flex flex-col gap-3"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-bold text-[#dcfaf0]">
+                {settings.language === 'ar'
+                  ? `${hud.robotStorageOpen.nameAr} (${hud.robotStorageOpen.items.length}/10)`
+                  : `${hud.robotStorageOpen.nameEn} (${hud.robotStorageOpen.items.length}/10)`}
+              </span>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.closeRobotStorage()}
+                className="w-7 h-7 rounded-full border border-white/25 text-white text-xs font-bold cursor-pointer"
+              >
+                X
+              </button>
+            </div>
+            <div className="grid grid-cols-5 gap-1.5">
+              {Array.from({ length: 10 }).map((_, idx) => {
+                const it = hud.robotStorageOpen!.items[idx];
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    disabled={!it}
+                    onClick={() => engineRef.current?.robotStorageWithdraw(idx)}
+                    title={it ? (settings.language === 'ar' ? it.nameAr : it.nameEn) : undefined}
+                    className="h-12 rounded-lg border border-[rgba(150,200,190,0.28)] bg-[rgba(16,32,36,0.84)] flex items-center justify-center text-[9px] leading-tight text-center text-[#e2f2ee] px-0.5 cursor-pointer disabled:opacity-30"
+                  >
+                    {it ? (settings.language === 'ar' ? it.nameAr : it.nameEn) : '—'}
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              onClick={() => engineRef.current?.robotStorageDeposit()}
+              disabled={hud.robotStorageOpen.items.length >= 10}
+              className="w-full py-2 rounded-lg bg-[#0e7490] hover:bg-[#0891b2] disabled:opacity-40 text-white text-xs font-bold cursor-pointer"
             >
               {settings.language === 'ar' ? 'إيداع الأداة المحددة' : 'Deposit Selected Item'}
             </button>
@@ -1515,6 +1882,7 @@ export default function App() {
         onPeekSide={(side) => engineRef.current?.setPeekSide(side)}
         wallWriteMode={hud.wallWriteMode}
         onCycleWallWrite={() => engineRef.current?.cycleWallWriteMode()}
+        nearbyGiveTargetName={hud.nearbyGiveTargetName}
       />
 
       {/* Phase 5 Velvety Corner Shading (lightweight SSAO feel) + Window Visitor Lightning Flash */}
@@ -1595,13 +1963,41 @@ export default function App() {
           members={mpMembers}
           selfId={mpSelfId}
           isHost={mpIsHost}
-          onCreateRoom={(name) => {
+          defaultPlayerName={playerName}
+          micOn={mpMicOn}
+          onToggleMic={() => {
             audioRef.current?.playUiTick();
-            mpRef.current?.createRoom(name);
+            void mpRef.current?.setMicEnabled(!mpMicOn);
+          }}
+          onCreateRoom={(name) => {
+            const clean = (name.trim() || playerName.trim()).slice(0, 14);
+            if (clean && clean !== playerName) {
+              setPlayerName(clean);
+              try {
+                window.localStorage.setItem('lastward_player_name_v1', clean);
+              } catch {
+                // ignore
+              }
+            }
+            audioRef.current?.playUiTick();
+            mpRef.current?.createRoom(clean);
           }}
           onJoinRoom={(code, name) => {
+            const clean = (name.trim() || playerName.trim()).slice(0, 14);
+            if (clean && clean !== playerName) {
+              setPlayerName(clean);
+              try {
+                window.localStorage.setItem('lastward_player_name_v1', clean);
+              } catch {
+                // ignore
+              }
+            }
             audioRef.current?.playUiTick();
-            mpRef.current?.joinRoom(code, name);
+            mpRef.current?.joinRoom(code, clean);
+          }}
+          onKickMember={(memberId) => {
+            audioRef.current?.playUiTick();
+            mpRef.current?.kickMember(memberId);
           }}
           onStartGame={() => {
             audioRef.current?.playUiTick();

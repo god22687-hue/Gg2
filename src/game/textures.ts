@@ -113,21 +113,21 @@ export function createProceduralTextures(maxAniso: number): ProceduralTextureSet
         fCol.fillRect(sx, sy, sr, sr);
       }
 
-      // Occasional hairline crack
-      if (rand() > 0.65) {
-        fCol.strokeStyle = 'rgba(20,24,22,0.45)';
-        fCol.lineWidth = 1.2;
-        fBmp.strokeStyle = '#555555';
-        fBmp.lineWidth = 1.5;
+      // Deeper anime-style realistic fracture cracks
+      if (rand() > 0.42) {
+        fCol.strokeStyle = 'rgba(14,17,16,0.68)';
+        fCol.lineWidth = 1.9;
+        fBmp.strokeStyle = '#262626';
+        fBmp.lineWidth = 2.6;
         const cx = x * tSize + pad + rand() * (tSize - pad * 2);
         const cy = y * tSize + pad + rand() * (tSize - pad * 2);
         fCol.beginPath();
         fBmp.beginPath();
         fCol.moveTo(cx, cy);
         fBmp.moveTo(cx, cy);
-        for (let k = 0; k < 3; k++) {
-          const nx = Math.min(Math.max(cx + (rand() - 0.5) * 65, x * tSize + pad), (x + 1) * tSize - pad);
-          const ny = Math.min(Math.max(cy + (rand() - 0.5) * 65, y * tSize + pad), (y + 1) * tSize - pad);
+        for (let k = 0; k < 4; k++) {
+          const nx = Math.min(Math.max(cx + (rand() - 0.5) * 78, x * tSize + pad), (x + 1) * tSize - pad);
+          const ny = Math.min(Math.max(cy + (rand() - 0.5) * 78, y * tSize + pad), (y + 1) * tSize - pad);
           fCol.lineTo(nx, ny);
           fBmp.lineTo(nx, ny);
         }
@@ -233,12 +233,33 @@ export function createProceduralTextures(maxAniso: number): ProceduralTextureSet
     wBmp.fillStyle = '#5a5a5a';
     wBmp.fillRect(px, py, pw, ph);
   }
+  // Crisp structural plaster cracks
+  for (let i = 0; i < 14; i++) {
+    let cx = rand() * 512;
+    let cy = 12 + rand() * 280;
+    wCol.strokeStyle = 'rgba(18,22,20,0.68)';
+    wCol.lineWidth = 1.6 + rand() * 1.4;
+    wBmp.strokeStyle = '#202020';
+    wBmp.lineWidth = 2.8;
+    wCol.beginPath();
+    wBmp.beginPath();
+    wCol.moveTo(cx, cy);
+    wBmp.moveTo(cx, cy);
+    for (let s = 0; s < 5; s++) {
+      cx += (rand() - 0.5) * 44;
+      cy += 12 + rand() * 32;
+      wCol.lineTo(cx, cy);
+      wBmp.lineTo(cx, cy);
+    }
+    wCol.stroke();
+    wBmp.stroke();
+  }
   // Fine plaster grain
   for (let i = 0; i < 1800; i++) {
     const gx = rand() * 512;
     const gy = rand() * 512;
-    const gv = 100 + Math.floor(rand() * 80);
-    wBmp.fillStyle = `rgba(${gv},${gv},${gv},0.18)`;
+    const gv = 95 + Math.floor(rand() * 88);
+    wBmp.fillStyle = `rgba(${gv},${gv},${gv},0.22)`;
     wBmp.fillRect(gx, gy, 2, 2);
   }
 
@@ -341,9 +362,23 @@ export function createProceduralTextures(maxAniso: number): ProceduralTextureSet
   dCol.fillRect(14, 420, 484, 88);
   dBmp.fillStyle = '#d4d4d4';
   dBmp.fillRect(14, 420, 484, 88);
+  // Rust streaks & oxidized pitted metal edges
+  for (let i = 0; i < 22; i++) {
+    const rx = rand() * 512;
+    const ry = rand() * 440;
+    const rw = 8 + rand() * 26;
+    const rh = 24 + rand() * 85;
+    const rGrad = dCol.createLinearGradient(rx, ry, rx, ry + rh);
+    rGrad.addColorStop(0, 'rgba(98,42,20,0.48)');
+    rGrad.addColorStop(1, 'rgba(64,26,14,0)');
+    dCol.fillStyle = rGrad;
+    dCol.fillRect(rx, ry, rw, rh);
+    dBmp.fillStyle = '#4a4a4a';
+    dBmp.fillRect(rx, ry, rw * 0.65, rh * 0.65);
+  }
   // Subtle grime around handle area
   const hGrime = dCol.createRadialGradient(410, 260, 8, 410, 260, 95);
-  hGrime.addColorStop(0, 'rgba(18,16,12,0.45)');
+  hGrime.addColorStop(0, 'rgba(18,16,12,0.55)');
   hGrime.addColorStop(1, 'rgba(18,16,12,0)');
   dCol.fillStyle = hGrime;
   dCol.beginPath();

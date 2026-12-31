@@ -112,6 +112,12 @@ export type WorldSyncEvent =
   | { kind: 'floor_collapse'; floorHoleId: string }
   | { kind: 'door_barricade'; doorId: string; barricaded: boolean }
   | { kind: 'mimic_laugh' }
+  | { kind: 'direct_give'; fromId: string; targetId: string; item: InventoryItem }
+  | { kind: 'robot_state'; robotId: string; ownerId: string | null; ownerName: string | null; ownerColor: string; poweredOn: boolean; followPaused: boolean; storage: InventoryItem[]; hasTape: boolean; tapePlaying: boolean }
+  | { kind: 'gorilla_legendary_throw'; impactX: number; impactZ: number; dirX: number; dirZ: number }
+  | { kind: 'zombie_phase'; active: boolean; resting: boolean; restLeft: number }
+  | { kind: 'blood_splat'; x: number; y: number; z: number; floorIdx: number }
+  | { kind: 'robot_door_unlock' }
   | { kind: 'escaped' };
 
 type WireMessage =
@@ -126,6 +132,7 @@ type WireMessage =
       persistedMap?: PersistedPlayerState[];
     }
   | { type: 'join_reject'; reason: 'full' | 'invalid' }
+  | { type: 'kick'; reason: 'host_kicked' }
   | { type: 'members_update'; members: MultiplayerMember[] }
   | { type: 'start_game' }
   | { type: 'pose'; pose: PlayerPosePayload }
@@ -140,6 +147,7 @@ export interface MultiplayerCallbacks {
   onRemotePoses: (poses: PlayerPosePayload[]) => void;
   onRemoteWorldEvent: (event: WorldSyncEvent) => void;
   onVoiceStateChange?: (micOn: boolean, speakerOn: boolean, micMode?: MicMode, intercomActive?: boolean) => void;
+  onWeakNetworkChange?: (weak: boolean, secondsLeft: number) => void;
 }
 
 function generateRoomCode(): string {
@@ -203,12 +211,108 @@ export class MultiplayerManager {
     this.reacquireMicStream().catch(() => {});
   };
 
+  // Weak-network 60s auto-reconnect state
+  private weakNetActive = false;
+  private weakNetStartMs = 0;
+  private weakNetTimer: number | null = null;
+  private reconnectAttemptTimer: number | null = null;
+  private readonly handleOffline = (): void => {
+    if (this.disposed || (!this.started && !this.roomCode)) return;
+    this.startWeakNetworkWatch();
+  };
+  private readonly handleOnline = (): void => {
+    if (this.disposed || !this.weakNetActive) return;
+    this.attemptSilentReconnect();
+  };
+
   constructor(callbacks: MultiplayerCallbacks) {
     this.callbacks = callbacks;
     try {
       navigator.mediaDevices?.addEventListener?.('devicechange', this.handleDeviceChange);
     } catch {
       // ignore if mediaDevices unavailable
+    }
+    try {
+      window.addEventListener('offline', this.handleOffline);
+      window.addEventListener('online', this.handleOnline);
+    } catch {
+      // ignore
+    }
+  }
+
+  private startWeakNetworkWatch(): void {
+    if (this.disposed || this.weakNetActive || !this.roomCode) return;
+    this.weakNetActive = true;
+    this.weakNetStartMs = Date.now();
+    this.callbacks.onWeakNetworkChange?.(true, 60);
+
+    if (this.weakNetTimer !== null) window.clearInterval(this.weakNetTimer);
+    this.weakNetTimer = window.setInterval(() => {
+      if (this.disposed || !this.weakNetActive) return;
+      const elapsedSec = Math.floor((Date.now() - this.weakNetStartMs) / 1000);
+      const left = Math.max(0, 60 - elapsedSec);
+      this.callbacks.onWeakNetworkChange?.(true, left);
+      if (left <= 0) {
+        this.clearWeakNetworkWatch();
+        this.leaveRoom(false);
+        this.callbacks.onStatusChange('error', 'network_timeout');
+      }
+    }, 1000);
+
+    if (this.reconnectAttemptTimer !== null) window.clearInterval(this.reconnectAttemptTimer);
+    this.reconnectAttemptTimer = window.setInterval(() => {
+      if (this.disposed || !this.weakNetActive) return;
+      this.attemptSilentReconnect();
+    }, 3000);
+  }
+
+  private clearWeakNetworkWatch(): void {
+    if (this.weakNetTimer !== null) {
+      window.clearInterval(this.weakNetTimer);
+      this.weakNetTimer = null;
+    }
+    if (this.reconnectAttemptTimer !== null) {
+      window.clearInterval(this.reconnectAttemptTimer);
+      this.reconnectAttemptTimer = null;
+    }
+    if (this.weakNetActive) {
+      this.weakNetActive = false;
+      this.callbacks.onWeakNetworkChange?.(false, 60);
+    }
+  }
+
+  private attemptSilentReconnect(): void {
+    if (this.disposed || !this.roomCode) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    try {
+      if (this.peer && this.peer.disconnected && !this.peer.destroyed) {
+        this.peer.reconnect();
+        return;
+      }
+      if (!this.isHost && this.peer && !this.peer.destroyed && (!this.clientConn || !this.clientConn.open)) {
+        const targetId = `${MP_ROOM_PREFIX}${this.roomCode}`;
+        const conn = this.peer.connect(targetId, { reliable: true });
+        this.clientConn = conn;
+        conn.on('open', () => {
+          if (this.disposed || this.clientConn !== conn) return;
+          this.clearWeakNetworkWatch();
+          conn.send({
+            type: 'join_req',
+            name: this.selfName,
+            deviceUuid: this.selfUuid,
+          } satisfies WireMessage);
+        });
+        conn.on('data', (data) => {
+          if (this.disposed) return;
+          this.handleClientData(data as WireMessage);
+        });
+        conn.on('close', () => {
+          if (this.disposed || this.clientConn !== conn) return;
+          if (this.started && this.roomCode) this.startWeakNetworkWatch();
+        });
+      }
+    } catch {
+      // keep waiting inside 60s window
     }
   }
 
@@ -382,6 +486,7 @@ export class MultiplayerManager {
           this.callbacks.onRemoteWorldEvent(ev);
         }
       }
+      this.clearWeakNetworkWatch();
       this.startHostRelay();
     });
 
@@ -401,6 +506,11 @@ export class MultiplayerManager {
       this.handleIncomingCall(call);
     });
 
+    peer.on('disconnected', () => {
+      if (this.disposed || this.peer !== peer) return;
+      this.startWeakNetworkWatch();
+    });
+
     peer.on('error', (err) => {
       if (this.disposed || this.peer !== peer) return;
       if (err.type === 'unavailable-id' && attempt < 4 && !existingCode) {
@@ -411,6 +521,12 @@ export class MultiplayerManager {
         // Another surviving client won the host migration race; rejoin them!
         this.joinRoom(existingCode, displayName);
         return;
+      }
+      if (err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error' || err.type === 'disconnected') {
+        if (this.started) {
+          this.startWeakNetworkWatch();
+          return;
+        }
       }
       this.callbacks.onStatusChange('error', err.type === 'unavailable-id' ? 'code_busy' : 'network');
     });
@@ -444,6 +560,7 @@ export class MultiplayerManager {
 
       conn.on('open', () => {
         if (this.disposed || this.clientConn !== conn) return;
+        this.clearWeakNetworkWatch();
         const msg: WireMessage = {
           type: 'join_req',
           name: displayName.trim(),
@@ -480,8 +597,19 @@ export class MultiplayerManager {
       this.handleIncomingCall(call);
     });
 
+    peer.on('disconnected', () => {
+      if (this.disposed || this.peer !== peer) return;
+      this.startWeakNetworkWatch();
+    });
+
     peer.on('error', (err) => {
       if (this.disposed || this.peer !== peer) return;
+      if (err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error' || err.type === 'disconnected') {
+        if (this.started) {
+          this.startWeakNetworkWatch();
+          return;
+        }
+      }
       this.callbacks.onStatusChange('error', err.type === 'peer-unavailable' ? 'not_found' : 'network');
     });
   }
@@ -655,6 +783,12 @@ export class MultiplayerManager {
       this.leaveRoom(false);
       return;
     }
+    if (msg.type === 'kick') {
+      this.clearWeakNetworkWatch();
+      this.leaveRoom(false);
+      this.callbacks.onStatusChange('error', 'kicked');
+      return;
+    }
     if (msg.type === 'join_ack') {
       this.selfSlot = msg.member.slot;
       this.selfName = msg.member.name;
@@ -788,15 +922,55 @@ export class MultiplayerManager {
                           ? `gurney:${e.gurneyId}`
                           : e.kind === 'recall_part'
                             ? `recall_part:${e.uid}`
-                            : e.kind === 'player_state_save'
-                              ? `psave:${e.state.deviceUuid}`
-                              : e.kind === 'player_banished'
-                                ? `pban:${e.deviceUuid}`
-                                : e.kind;
+                            : e.kind === 'robot_state'
+                              ? `robot:${e.robotId}`
+                              : e.kind === 'door_barricade'
+                                ? `barricade:${e.doorId}`
+                                : e.kind === 'tripwire_cut'
+                                  ? `tripwire:${e.wireId}`
+                                  : e.kind === 'floor_collapse'
+                                    ? `collapse:${e.floorHoleId}`
+                                    : e.kind === 'player_state_save'
+                                      ? `psave:${e.state.deviceUuid}`
+                                      : e.kind === 'player_banished'
+                                        ? `pban:${e.deviceUuid}`
+                                        : e.kind;
     const key = keyOf(ev);
     const idx = this.eventLedger.findIndex((e) => keyOf(e) === key);
     if (idx >= 0) this.eventLedger[idx] = ev;
     else this.eventLedger.push(ev);
+  }
+
+  kickMember(targetPeerId: string): void {
+    if (!this.isHost || targetPeerId === this.selfId) return;
+    const conn = this.hostConns.get(targetPeerId);
+    if (conn) {
+      try {
+        conn.send({ type: 'kick', reason: 'host_kicked' } satisfies WireMessage);
+      } catch {
+        // ignore send error
+      }
+      window.setTimeout(() => {
+        try {
+          conn.close();
+        } catch {
+          // ignore
+        }
+      }, 120);
+      this.hostConns.delete(targetPeerId);
+    }
+    const uuid = this.peerToUuid.get(targetPeerId);
+    if (uuid) {
+      this.persistedPlayers.delete(uuid);
+      this.peerToUuid.delete(targetPeerId);
+    }
+    this.latestPoses.delete(targetPeerId);
+    this.remoteIntercomPeers.delete(targetPeerId);
+    this.members = this.members.filter((m) => m.id !== targetPeerId);
+    this.saveLocalBackup();
+    this.broadcastToClients({ type: 'members_update', members: [...this.members] });
+    this.callbacks.onMembersChange([...this.members], this.selfId, this.roomCode, true);
+    this.emitOtherPosesToHost();
   }
 
   startGameForAll(): void {
@@ -1071,6 +1245,20 @@ export class MultiplayerManager {
     call.on('error', cleanup);
   }
 
+  /**
+   * Independent Channel 2: Pure WebRTC Mic & Voice Chat Volume (0..1, zero hum/buzz).
+   */
+  setVoiceVolume(vol: number): void {
+    const clean = Math.max(0, Math.min(1, vol));
+    if (this.voiceSpeakerGain) {
+      try {
+        this.voiceSpeakerGain.gain.value = clean;
+      } catch {
+        // ignore if context closed
+      }
+    }
+  }
+
   private attachRemoteAudioStream(peerId: string, stream: MediaStream): void {
     const ctx = this.ensureVoiceContext();
     if (!ctx || !this.voiceSpeakerGain) return;
@@ -1164,6 +1352,7 @@ export class MultiplayerManager {
   }
 
   leaveRoom(notifyIdle = true): void {
+    this.clearWeakNetworkWatch();
     this.cleanupVoice();
     if (this.relayTimer !== null) {
       window.clearInterval(this.relayTimer);
@@ -1215,6 +1404,8 @@ export class MultiplayerManager {
     this.disposed = true;
     try {
       navigator.mediaDevices?.removeEventListener?.('devicechange', this.handleDeviceChange);
+      window.removeEventListener('offline', this.handleOffline);
+      window.removeEventListener('online', this.handleOnline);
     } catch {
       // ignore
     }

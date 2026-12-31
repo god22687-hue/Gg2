@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { DoorOpen, Gamepad2, Keyboard, SlidersHorizontal, Smartphone, Upload, Users, Volume2, VolumeX, X } from 'lucide-react';
+import { Crosshair, DoorOpen, Gamepad2, Keyboard, Maximize2, SlidersHorizontal, Smartphone, Upload, Users, Volume2, VolumeX, X } from 'lucide-react';
 import {
   ActiveKeypadData,
   ClueNoteData,
   ControlMode,
+  CrosshairShape,
   F_KEY_ACTION_LABELS,
   F_KEYS,
   FKeyAction,
@@ -12,6 +13,7 @@ import {
   GraphicsQuality,
   Language,
   LocaleStrings,
+  MoveKeyBindings,
   OrientationMode,
   SurvivalStats,
   TargetFps,
@@ -29,6 +31,7 @@ export const MainMenuOverlay: React.FC<{
   onOpenSettings: () => void;
   onOpenControlMode: () => void;
   onOpenControls: () => void;
+  onToggleFullscreen?: () => void;
   hasCheckpoint?: boolean;
   onContinueGame?: () => void;
 }> = ({
@@ -41,13 +44,14 @@ export const MainMenuOverlay: React.FC<{
   onOpenSettings,
   onOpenControlMode,
   onOpenControls,
+  onToggleFullscreen,
   hasCheckpoint = false,
   onContinueGame,
 }) => (
   <div
     dir={language === 'ar' ? 'rtl' : 'ltr'}
-    className="fixed inset-0 z-30 flex flex-col justify-between px-4 py-3 sm:px-10 sm:py-5 [@media(orientation:landscape)]:py-2 bg-gradient-to-b from-[rgba(5,5,5,0.72)] via-[rgba(5,5,5,0.2)] to-[rgba(5,5,5,0.86)] overflow-y-auto modal-scroll"
-    style={{ maxHeight: '100vh' }}
+    className="fixed inset-0 z-30 flex flex-col justify-between px-4 py-3 sm:px-10 sm:py-5 [@media(orientation:landscape)]:py-2 bg-gradient-to-b from-[rgba(0,0,0,0.72)] via-[rgba(0,0,0,0.2)] to-[rgba(0,0,0,0.88)] overflow-y-auto modal-scroll"
+    style={{ maxHeight: '100dvh' }}
   >
     <div className="flex justify-end shrink-0">
       <button
@@ -128,6 +132,17 @@ export const MainMenuOverlay: React.FC<{
         >
           {strings.controls}
         </button>
+
+        {onToggleFullscreen && (
+          <button
+            type="button"
+            onClick={onToggleFullscreen}
+            className="w-full h-9 [@media(max-height:460px)]:h-8 rounded border border-[rgba(180,188,192,0.48)] bg-[rgba(105,112,116,0.34)] hover:bg-[rgba(130,138,142,0.46)] active:scale-[0.98] text-[#eef2f4] font-semibold text-xs transition-all whitespace-nowrap cursor-pointer flex items-center justify-center gap-2"
+          >
+            <Maximize2 className="w-3.5 h-3.5 text-[#dce2e6] shrink-0" />
+            <span>{language === 'ar' ? 'ملء الشاشة الكاملة ⛶' : 'Fullscreen ⛶'}</span>
+          </button>
+        )}
       </div>
     </div>
 
@@ -166,7 +181,26 @@ export const SettingsModal: React.FC<{
   onUploadIntroAudio: (file: File) => void;
   onUploadBgmAudio: (file: File) => void;
   onClose: () => void;
-}> = ({ strings, settings, onChange, onOpenHudCustomizer, onUploadIntroAudio, onUploadBgmAudio, onClose }) => (
+}> = ({ strings, settings, onChange, onOpenHudCustomizer, onUploadIntroAudio, onUploadBgmAudio, onClose }) => {
+  const [rebindingKey, setRebindingKey] = useState<keyof MoveKeyBindings | null>(null);
+
+  const handleRebindKeyDown = (e: React.KeyboardEvent, field: keyof MoveKeyBindings) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.code === 'Escape') {
+      setRebindingKey(null);
+      return;
+    }
+    onChange({
+      moveKeyBindings: {
+        ...settings.moveKeyBindings,
+        [field]: e.code,
+      },
+    });
+    setRebindingKey(null);
+  };
+
+  return (
   <div
     dir={settings.language === 'ar' ? 'rtl' : 'ltr'}
     className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(3,6,7,0.84)] px-4"
@@ -236,28 +270,78 @@ export const SettingsModal: React.FC<{
           </div>
         </div>
 
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between text-sm">
-            <span className="text-[#c8d6d1]">{strings.volumeLabel}</span>
-            <span className="font-mono-num text-[#9fb5ae]">
-              {settings.muted ? strings.soundOff : `${Math.round(settings.masterVolume * 100)}%`}
+        {/* 3 Independent Clean Audio Channels */}
+        <div className="space-y-2.5 pt-1 border-t border-[rgba(182,200,194,0.12)]">
+          <div className="flex items-center justify-between">
+            <span className="text-xs sm:text-sm font-bold text-[#dcebe6]">
+              {settings.language === 'ar' ? 'إعدادات الصوت (3 قنوات مستقلة)' : 'Audio Mixer (3 Independent Channels)'}
             </span>
-          </div>
-          <div className="flex items-center gap-3">
             <button
               type="button"
               onClick={() => onChange({ muted: !settings.muted })}
-              className="w-9 h-9 shrink-0 rounded border border-[rgba(182,200,194,0.22)] bg-[#080e0f] flex items-center justify-center text-[#cddad5] cursor-pointer"
+              className="w-8 h-8 shrink-0 rounded border border-[rgba(182,200,194,0.22)] bg-[#080e0f] flex items-center justify-center text-[#cddad5] cursor-pointer"
+              aria-label={strings.volumeLabel}
             >
               {settings.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
             </button>
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-[#c8d6d1]">
+                {settings.language === 'ar' ? '1. موسيقى وأجواء الجيم' : '1. Game Music & Ambience'}
+              </span>
+              <span className="font-mono-num text-[#9fb5ae]">
+                {settings.muted ? '0%' : `${Math.round(settings.musicVolume * 100)}%`}
+              </span>
+            </div>
             <input
               type="range"
               min={0}
               max={1}
               step={0.05}
-              value={settings.muted ? 0 : settings.masterVolume}
-              onChange={(e) => onChange({ masterVolume: parseFloat(e.target.value), muted: false })}
+              value={settings.muted ? 0 : settings.musicVolume}
+              onChange={(e) => onChange({ musicVolume: parseFloat(e.target.value), muted: false })}
+              className="horror-slider"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-[#c8d6d1]">
+                {settings.language === 'ar' ? '2. صوت المايك والدردشة' : '2. Mic & Voice Chat'}
+              </span>
+              <span className="font-mono-num text-[#7ef0ce]">
+                {settings.muted ? '0%' : `${Math.round(settings.micVolume * 100)}%`}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={settings.muted ? 0 : settings.micVolume}
+              onChange={(e) => onChange({ micVolume: parseFloat(e.target.value), muted: false })}
+              className="horror-slider"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-[#c8d6d1]">
+                {settings.language === 'ar' ? '3. صوت الرياكشنات والتفاعلات' : '3. Reactions & SFX'}
+              </span>
+              <span className="font-mono-num text-[#f5d08a]">
+                {settings.muted ? '0%' : `${Math.round(settings.reactionsVolume * 100)}%`}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={settings.muted ? 0 : settings.reactionsVolume}
+              onChange={(e) => onChange({ reactionsVolume: parseFloat(e.target.value), muted: false })}
               className="horror-slider"
             />
           </div>
@@ -336,6 +420,44 @@ export const SettingsModal: React.FC<{
           </button>
         </div>
 
+        {/* Low-End / Android Box 32GB Mode Toggle */}
+        <div className="flex items-center justify-between gap-4 pt-0.5">
+          <div className="min-w-0">
+            <span className="text-sm text-[#c8d6d1] block">
+              {settings.language === 'ar' ? 'وضع الأجهزة الضعيفة / الخفيف' : 'Low-End / Android Box Mode'}
+            </span>
+            <span className="text-[11px] text-[#7f938d] block">
+              {settings.language === 'ar'
+                ? 'يعطل الظلال الثقيلة ويقلل الفريمات لأعلى سلاسة'
+                : 'Disables heavy shadows & optimizes for low RAM/TV Box'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              onChange({
+                lowEndMode: !settings.lowEndMode,
+                autoQuality: false,
+                graphics: !settings.lowEndMode ? 'low' : 'medium',
+                targetFps: !settings.lowEndMode ? 30 : 60,
+              })
+            }
+            className={`shrink-0 px-3.5 py-1.5 rounded border text-xs font-bold cursor-pointer whitespace-nowrap transition-colors ${
+              settings.lowEndMode
+                ? 'border-[rgba(245,190,90,0.75)] bg-[rgba(78,54,18,0.68)] text-[#fff2d4]'
+                : 'border-[rgba(182,200,194,0.25)] bg-[#080d0e] text-[#9fb2ac]'
+            }`}
+          >
+            {settings.lowEndMode
+              ? settings.language === 'ar'
+                ? 'مفعّل'
+                : 'ON'
+              : settings.language === 'ar'
+                ? 'مغلق'
+                : 'OFF'}
+          </button>
+        </div>
+
         <div className="space-y-1.5">
           <span className="text-sm text-[#c8d6d1] block">{strings.graphicsLabel}</span>
           <div className="grid grid-cols-3 gap-2">
@@ -382,6 +504,100 @@ export const SettingsModal: React.FC<{
           <SlidersHorizontal className="w-4 h-4 text-[#7ef0ce]" />
           <span>{settings.language === 'ar' ? 'تخصيص أزرار التحكم (Customize HUD)' : 'Customize HUD Controls'}</span>
         </button>
+
+        {/* Smart Crosshair Customization (5 shapes + size 1..100, default 20) right beside button settings */}
+        <div className="pt-2.5 border-t border-[rgba(182,200,194,0.12)] space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs sm:text-sm font-bold text-[#dcebe6] flex items-center gap-1.5">
+              <Crosshair className="w-4 h-4 text-[#7ef0ce]" />
+              {settings.language === 'ar' ? 'إعدادات نقطة التصويب' : 'Crosshair Settings'}
+            </span>
+            <span className="font-mono-num text-xs text-[#7ef0ce]">{settings.crosshairSize}</span>
+          </div>
+          <div className="grid grid-cols-5 gap-1.5">
+            {(
+              [
+                ['dot', settings.language === 'ar' ? 'نقطة' : 'Dot', '•'],
+                ['circle', settings.language === 'ar' ? 'دائرة' : 'Circle', '○'],
+                ['triangle', settings.language === 'ar' ? 'مثلث' : 'Tri', '△'],
+                ['half_triangle', settings.language === 'ar' ? 'نصف' : 'Half', '⌃'],
+                ['cross', settings.language === 'ar' ? 'صليب' : 'Cross', '┼'],
+              ] as [CrosshairShape, string, string][]
+            ).map(([shape, label, glyph]) => (
+              <button
+                key={shape}
+                type="button"
+                onClick={() => onChange({ crosshairShape: shape })}
+                className={`py-1.5 rounded border text-[10px] font-semibold flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                  settings.crosshairShape === shape
+                    ? 'border-[rgba(126,240,206,0.75)] bg-[rgba(22,68,56,0.68)] text-[#eafff8]'
+                    : 'border-[rgba(182,200,194,0.16)] bg-[#080d0e] text-[#8ea09a] hover:text-[#d6e2de]'
+                }`}
+              >
+                <span className="text-sm leading-none">{glyph}</span>
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] text-[#9fb5ae] shrink-0">
+              {settings.language === 'ar' ? 'الحجم (1-100)' : 'Size (1-100)'}
+            </span>
+            <input
+              type="range"
+              min={1}
+              max={100}
+              step={1}
+              value={settings.crosshairSize}
+              onChange={(e) => onChange({ crosshairSize: parseInt(e.target.value, 10) })}
+              className="horror-slider"
+            />
+          </div>
+        </div>
+
+        {/* PC Keybind Remapping (WASD + Interact) */}
+        <div className="pt-2.5 border-t border-[rgba(182,200,194,0.12)] space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs sm:text-sm font-bold text-[#dcebe6]">
+              {settings.language === 'ar' ? 'أزرار الحركة والتفاعل (PC)' : 'PC Movement & Interact Keys'}
+            </span>
+            <span className="text-[10px] text-[#7f938d]">
+              {settings.language === 'ar' ? 'كلك يمين للتفاعل' : 'Right-Click = Interact'}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+            {(
+              [
+                ['forward', settings.language === 'ar' ? 'أمام' : 'Forward'],
+                ['backward', settings.language === 'ar' ? 'خلف' : 'Back'],
+                ['left', settings.language === 'ar' ? 'يسار' : 'Left'],
+                ['right', settings.language === 'ar' ? 'يمين' : 'Right'],
+                ['interact', settings.language === 'ar' ? 'تفاعل' : 'Interact'],
+              ] as [keyof MoveKeyBindings, string][]
+            ).map(([field, label]) => {
+              const active = rebindingKey === field;
+              const codeLabel = settings.moveKeyBindings[field].replace(/^Key/, '').replace(/^Arrow/, '');
+              return (
+                <button
+                  key={field}
+                  type="button"
+                  onClick={() => setRebindingKey(active ? null : field)}
+                  onKeyDown={active ? (e) => handleRebindKeyDown(e, field) : undefined}
+                  className={`flex items-center justify-between px-2.5 py-1.5 rounded border text-xs cursor-pointer transition-colors ${
+                    active
+                      ? 'border-[#7ef0ce] bg-[rgba(22,72,58,0.75)] text-[#eafff8] animate-pulse'
+                      : 'border-[rgba(182,200,194,0.2)] bg-[#080d0e] text-[#cfe0da] hover:border-[rgba(182,200,194,0.4)]'
+                  }`}
+                >
+                  <span className="text-[11px]">{label}</span>
+                  <span className="font-mono-num text-[11px] font-bold text-[#7ef0ce]">
+                    {active ? '...' : codeLabel}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         <div className="pt-2 border-t border-[rgba(182,200,194,0.1)] flex items-center justify-between gap-3">
           <div className="min-w-0">
@@ -483,7 +699,8 @@ export const SettingsModal: React.FC<{
       </button>
     </div>
   </div>
-);
+  );
+};
 
 /* === CONTROLS GUIDE MODAL === */
 export const ControlsModal: React.FC<{

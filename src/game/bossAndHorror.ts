@@ -1,10 +1,11 @@
 import * as THREE from 'three';
+import { addAnimeOutline, getAnimeGradientMap } from './animeStyle';
 import { CollisionWorld } from './physics';
 
 export const ROOF_FLOOR_IDX = 6;
 export const ROOF_Y = 4.0;
 export const ZOMBIE_TIMER_SECONDS = 45 * 60; // 45 minutes (2700 seconds)
-export const GORILLA_MAX_HP = 420;
+export const GORILLA_MAX_HP = 15; // Exact 15 tool hits to defeat!
 
 export interface RooftopBuildResult {
   group: THREE.Group;
@@ -15,8 +16,13 @@ export interface RooftopBuildResult {
   downGateHit: THREE.Mesh;
   downGateColliderId: string;
   downGateLedMat: THREE.MeshStandardMaterial;
+  robotDoorPivot: THREE.Group;
+  robotDoorHit: THREE.Mesh;
+  robotDoorColliderId: string;
+  robotDoorLedMat: THREE.MeshStandardMaterial;
   statueGroup: THREE.Group;
   statueDebris: THREE.Group;
+  statueRockChunks: THREE.Mesh[];
   shedCenter: { x: number; z: number };
   dispose: () => void;
 }
@@ -30,7 +36,7 @@ export interface GorillaBossModel {
   rightArm: THREE.Group;
   leftLeg: THREE.Group;
   rightLeg: THREE.Group;
-  furMat: THREE.MeshStandardMaterial;
+  furMat: THREE.MeshStandardMaterial | THREE.MeshToonMaterial;
   eyeMat: THREE.MeshStandardMaterial;
   dispose: () => void;
 }
@@ -603,7 +609,52 @@ export function buildRooftopArena(scene: THREE.Scene, collisions: CollisionWorld
   const downGateColliderId = 'f4_down_gate_col';
   collisions.addBox(downGateColliderId, 18.25, 18.72, 3.65, 5.75, true, 0);
 
-  // 7. Rooftop Mysterious Statue (x = -14.5, z = 7.2, y = 4.0) — Non-interactable! Shatters at 45 min!
+  // 6b. Locked Rooftop Robot Room Door behind the Gorilla Shed (x = -9.4, z = -1.35..0.75)
+  // LED shines RED while Gorilla is alive, turns GREEN when Gorilla dies!
+  const robotDoorLedMat = new THREE.MeshStandardMaterial({
+    color: 0xff2b2b,
+    emissive: 0xff1616,
+    emissiveIntensity: 2.2,
+  });
+  const robotDoorPivot = new THREE.Group();
+  robotDoorPivot.position.set(-9.4, ROOF_Y, -1.25);
+  const rDoorFrameGeo = new THREE.BoxGeometry(0.14, 2.3, 1.9);
+  const rDoorLeaf = new THREE.Mesh(rDoorFrameGeo, darkIronMat);
+  rDoorLeaf.position.set(0, 1.15, 0.95);
+  robotDoorPivot.add(rDoorLeaf);
+  const rDoorGlassGeo = new THREE.PlaneGeometry(1.1, 0.85);
+  const rDoorGlassMat = new THREE.MeshBasicMaterial({ color: 0x1a282c, transparent: true, opacity: 0.45, side: THREE.DoubleSide });
+  const rDoorGlass = new THREE.Mesh(rDoorGlassGeo, rDoorGlassMat);
+  rDoorGlass.rotation.y = Math.PI / 2;
+  rDoorGlass.position.set(0.08, 1.48, 0.95);
+  robotDoorPivot.add(rDoorGlass);
+  const rLedGeo = new THREE.SphereGeometry(0.095, 10, 10);
+  const rLedMesh = new THREE.Mesh(rLedGeo, robotDoorLedMat);
+  rLedMesh.position.set(0.11, 2.02, 0.95);
+  robotDoorPivot.add(rLedMesh);
+  const rHitGeo = new THREE.BoxGeometry(0.85, 2.35, 2.0);
+  const rHitMat = new THREE.MeshBasicMaterial({ visible: false });
+  const robotDoorHit = new THREE.Mesh(rHitGeo, rHitMat);
+  robotDoorHit.position.set(0.1, 1.18, 0.95);
+  robotDoorPivot.add(robotDoorHit);
+  group.add(robotDoorPivot);
+  disposables.push(robotDoorLedMat, rDoorFrameGeo, rDoorGlassGeo, rDoorGlassMat, rLedGeo, rHitGeo, rHitMat);
+  const robotDoorColliderId = 'roof_robot_door_col';
+  collisions.addBox(robotDoorColliderId, -9.6, -9.2, -1.35, 0.75, true, ROOF_FLOOR_IDX);
+
+  // Side flanking walls sealing the Robot chamber behind the Gorilla until unlocked
+  const rFlankGeo = new THREE.BoxGeometry(0.28, shedWallH, 2.95);
+  const rFlankN = new THREE.Mesh(rFlankGeo, wallMat);
+  rFlankN.position.set(-9.4, ROOF_Y + shedWallH * 0.5, -2.72);
+  group.add(rFlankN);
+  const rFlankS = new THREE.Mesh(rFlankGeo, wallMat);
+  rFlankS.position.set(-9.4, ROOF_Y + shedWallH * 0.5, 2.15);
+  group.add(rFlankS);
+  disposables.push(rFlankGeo);
+  collisions.addBox('roof_robot_fn', -9.6, -9.2, -4.2, -1.3, true, ROOF_FLOOR_IDX);
+  collisions.addBox('roof_robot_fs', -9.6, -9.2, 0.72, 3.6, true, ROOF_FLOOR_IDX);
+
+  // 7. Rooftop Mysterious Petrified Giant Zombie Statue (x = -14.5, z = 7.2, y = 4.0)
   const statue = createRooftopStatue();
   statue.statueGroup.position.set(-14.5, ROOF_Y, 7.2);
   statue.statueDebris.position.set(-14.5, ROOF_Y, 7.2);
@@ -623,8 +674,13 @@ export function buildRooftopArena(scene: THREE.Scene, collisions: CollisionWorld
     downGateHit: downHit,
     downGateColliderId,
     downGateLedMat,
+    robotDoorPivot,
+    robotDoorHit,
+    robotDoorColliderId,
+    robotDoorLedMat,
     statueGroup: statue.statueGroup,
     statueDebris: statue.statueDebris,
+    statueRockChunks: statue.rockChunks,
     shedCenter: { x: -8.2, z: -0.3 },
     dispose: () => {
       statue.dispose();
@@ -634,58 +690,95 @@ export function buildRooftopArena(scene: THREE.Scene, collisions: CollisionWorld
   };
 }
 
-function createRooftopStatue(): { statueGroup: THREE.Group; statueDebris: THREE.Group; dispose: () => void } {
+function createRooftopStatue(): {
+  statueGroup: THREE.Group;
+  statueDebris: THREE.Group;
+  rockChunks: THREE.Mesh[];
+  dispose: () => void;
+} {
   const statueGroup = new THREE.Group();
   const statueDebris = new THREE.Group();
+  const rockChunks: THREE.Mesh[] = [];
   const geos: THREE.BufferGeometry[] = [];
-  const stoneMat = new THREE.MeshStandardMaterial({ color: 0x383d40, roughness: 0.9, metalness: 0.12 });
-  const darkMat = new THREE.MeshStandardMaterial({ color: 0x1e2226, roughness: 0.78, metalness: 0.25 });
+  const stoneMat = new THREE.MeshStandardMaterial({ color: 0x454a4d, roughness: 0.94, metalness: 0.08 });
+  const darkMat = new THREE.MeshStandardMaterial({ color: 0x262a2e, roughness: 0.85, metalness: 0.16 });
   const runeMat = new THREE.MeshStandardMaterial({
-    color: 0x62809a,
-    emissive: 0x264866,
-    emissiveIntensity: 0.95,
-    roughness: 0.4,
+    color: 0x7a9ab8,
+    emissive: 0x2a5070,
+    emissiveIntensity: 1.1,
+    roughness: 0.38,
   });
 
-  const baseGeo = new THREE.BoxGeometry(1.5, 0.42, 1.5);
+  const baseGeo = new THREE.BoxGeometry(1.72, 0.44, 1.72);
   const base = new THREE.Mesh(baseGeo, stoneMat);
-  base.position.y = 0.21;
+  base.position.y = 0.22;
   statueGroup.add(base);
-  const plinthGeo = new THREE.BoxGeometry(1.12, 0.56, 1.12);
+  const plinthGeo = new THREE.BoxGeometry(1.26, 0.56, 1.26);
   const plinth = new THREE.Mesh(plinthGeo, darkMat);
-  plinth.position.y = 0.7;
+  plinth.position.y = 0.72;
   statueGroup.add(plinth);
-  const runeGeo = new THREE.BoxGeometry(0.84, 0.12, 1.15);
+  const runeGeo = new THREE.BoxGeometry(0.96, 0.12, 1.28);
   const rune = new THREE.Mesh(runeGeo, runeMat);
   rune.position.y = 0.72;
   statueGroup.add(rune);
 
-  const torsoGeo = new THREE.CylinderGeometry(0.32, 0.46, 1.45, 7);
+  // Petrified Giant Zombie Silhouette (matching the living Zombie brute inside!)
+  const torsoGeo = new THREE.CapsuleGeometry(0.32, 0.56, 6, 12);
   const torso = new THREE.Mesh(torsoGeo, stoneMat);
-  torso.position.y = 1.68;
+  torso.scale.set(1.18, 1.0, 0.78);
+  torso.position.y = 1.62;
   statueGroup.add(torso);
-  const headGeo = new THREE.DodecahedronGeometry(0.28, 1);
+  const headGeo = new THREE.SphereGeometry(0.24, 12, 10);
   const head = new THREE.Mesh(headGeo, stoneMat);
-  head.position.set(0, 2.55, 0.05);
+  head.scale.set(0.88, 1.16, 0.96);
+  head.position.set(0, 2.38, 0.08);
   statueGroup.add(head);
-  const armGeo = new THREE.CylinderGeometry(0.11, 0.14, 0.95, 6);
-  const armL = new THREE.Mesh(armGeo, darkMat);
-  armL.position.set(-0.46, 2.02, 0.22);
-  armL.rotation.x = -0.85;
-  armL.rotation.z = 0.25;
+  const socketGeo = new THREE.SphereGeometry(0.036, 8, 8);
+  for (const sx of [-0.075, 0.075]) {
+    const s = new THREE.Mesh(socketGeo, runeMat);
+    s.position.set(sx, 2.42, 0.26);
+    statueGroup.add(s);
+  }
+  const armGeo = new THREE.CapsuleGeometry(0.095, 0.72, 4, 8);
+  const armL = new THREE.Mesh(armGeo, stoneMat);
+  armL.position.set(-0.46, 1.88, 0.26);
+  armL.rotation.x = -1.05;
+  armL.rotation.z = 0.18;
   statueGroup.add(armL);
-  const armR = new THREE.Mesh(armGeo, darkMat);
-  armR.position.set(0.46, 2.02, 0.22);
-  armR.rotation.x = -0.85;
-  armR.rotation.z = -0.25;
+  const armR = new THREE.Mesh(armGeo, stoneMat);
+  armR.position.set(0.46, 1.88, 0.28);
+  armR.rotation.x = -1.18;
+  armR.rotation.z = -0.18;
   statueGroup.add(armR);
+  const legGeo = new THREE.CapsuleGeometry(0.11, 0.52, 4, 8);
+  for (const sx of [-0.18, 0.18]) {
+    const lg = new THREE.Mesh(legGeo, darkMat);
+    lg.position.set(sx, 1.16, 0);
+    statueGroup.add(lg);
+  }
 
-  // Pooled shattered debris chunks (shown instantly when 45-min timer hits!)
+  // Animated separable stone crust chunks that break and fall off in 0.6x slow-mo intro!
   const chunkGeo = new THREE.DodecahedronGeometry(0.22, 0);
-  const debrisInst = new THREE.InstancedMesh(chunkGeo, stoneMat, 18);
-  for (let i = 0; i < 18; i++) {
-    const a = (i / 18) * Math.PI * 2;
-    const r = 0.35 + (i % 4) * 0.42;
+  for (let i = 0; i < 16; i++) {
+    const ch = new THREE.Mesh(chunkGeo, i % 2 === 0 ? stoneMat : darkMat);
+    const a = (i / 16) * Math.PI * 2;
+    const r = 0.34 + (i % 3) * 0.12;
+    const y = 1.1 + (i % 5) * 0.34;
+    ch.position.set(Math.cos(a) * r, y, Math.sin(a) * r);
+    ch.rotation.set(i * 0.7, i * 1.1, i * 0.5);
+    const sc = 0.7 + (i % 3) * 0.25;
+    ch.scale.set(sc, sc * 0.8, sc);
+    ch.userData.basePos = ch.position.clone();
+    ch.userData.dir = new THREE.Vector3(Math.cos(a), 0.35 + (i % 3) * 0.22, Math.sin(a)).normalize();
+    statueGroup.add(ch);
+    rockChunks.push(ch);
+  }
+
+  // Pooled shattered debris chunks (shown permanently after timer hits!)
+  const debrisInst = new THREE.InstancedMesh(chunkGeo, stoneMat, 22);
+  for (let i = 0; i < 22; i++) {
+    const a = (i / 22) * Math.PI * 2;
+    const r = 0.32 + (i % 4) * 0.44;
     _instDummy.position.set(Math.cos(a) * r, 0.14 + (i % 3) * 0.06, Math.sin(a) * r);
     _instDummy.rotation.set(i * 0.8, i * 1.4, i * 0.5);
     const sc = 0.65 + (i % 3) * 0.38;
@@ -697,14 +790,15 @@ function createRooftopStatue(): { statueGroup: THREE.Group; statueDebris: THREE.
   debrisInst.computeBoundingSphere();
   statueDebris.add(debrisInst);
   const brokenBase = new THREE.Mesh(baseGeo, stoneMat);
-  brokenBase.position.y = 0.21;
+  brokenBase.position.y = 0.22;
   statueDebris.add(brokenBase);
 
-  geos.push(baseGeo, plinthGeo, runeGeo, torsoGeo, headGeo, armGeo, chunkGeo);
+  geos.push(baseGeo, plinthGeo, runeGeo, torsoGeo, headGeo, socketGeo, armGeo, legGeo, chunkGeo);
 
   return {
     statueGroup,
     statueDebris,
+    rockChunks,
     dispose: () => {
       for (const g of geos) g.dispose();
       stoneMat.dispose();
@@ -725,29 +819,28 @@ export function createGorillaBossModel(): GorillaBossModel {
 
   const furTex = makeFurTexture('#0c0c0e', '#1c1d22', false);
   const furBump = makeFurTexture('#808080', '#e0e0e0', true);
-  const furMat = new THREE.MeshStandardMaterial({
-    color: 0x16161a,
+  const furMat = new THREE.MeshToonMaterial({
+    color: 0x1b1c22,
     map: furTex,
     bumpMap: furBump,
-    bumpScale: 0.09,
-    roughness: 0.96,
-    metalness: 0.03,
+    bumpScale: 0.11,
+    gradientMap: getAnimeGradientMap(),
   });
-  const silverFurMat = new THREE.MeshStandardMaterial({
-    color: 0x3a3e44,
+  const silverFurMat = new THREE.MeshToonMaterial({
+    color: 0x4b515b,
     map: furTex,
     bumpMap: furBump,
-    bumpScale: 0.07,
-    roughness: 0.9,
-    metalness: 0.05,
+    bumpScale: 0.08,
+    gradientMap: getAnimeGradientMap(),
   });
-  const skinMat = new THREE.MeshStandardMaterial({ color: 0x1a1516, roughness: 0.58, metalness: 0.06 });
-  const fangMat = new THREE.MeshStandardMaterial({ color: 0xe6dac2, roughness: 0.34 });
-  const gumMat = new THREE.MeshStandardMaterial({ color: 0x621212, roughness: 0.42 });
+  const skinMat = new THREE.MeshToonMaterial({ color: 0x1e1719, gradientMap: getAnimeGradientMap() });
+  const scarMat = new THREE.MeshBasicMaterial({ color: 0x7a1218 });
+  const fangMat = new THREE.MeshStandardMaterial({ color: 0xf0e4cc, roughness: 0.3 });
+  const gumMat = new THREE.MeshStandardMaterial({ color: 0x701012, roughness: 0.4 });
   const eyeMat = new THREE.MeshStandardMaterial({
-    color: 0xff3b1a,
-    emissive: 0xff1e00,
-    emissiveIntensity: 3.4,
+    color: 0xff2c1a,
+    emissive: 0xff1600,
+    emissiveIntensity: 3.8,
   });
 
   const geos: THREE.BufferGeometry[] = [];
@@ -756,12 +849,14 @@ export function createGorillaBossModel(): GorillaBossModel {
   const belly = new THREE.Mesh(bellyGeo, furMat);
   belly.scale.set(1.12, 1.05, 0.95);
   belly.position.set(0, 0.25, 0.06);
+  addAnimeOutline(belly, 1.035);
   torso.add(belly);
 
   const chestGeo = new THREE.SphereGeometry(0.78, 14, 12);
   const chest = new THREE.Mesh(chestGeo, furMat);
   chest.scale.set(1.26, 1.05, 0.92);
   chest.position.set(0, 0.72, 0.16);
+  addAnimeOutline(chest, 1.035);
   torso.add(chest);
 
   const pecGeo = new THREE.SphereGeometry(0.38, 10, 10);
@@ -771,6 +866,13 @@ export function createGorillaBossModel(): GorillaBossModel {
     pec.position.set(sx, 0.72, 0.72);
     torso.add(pec);
   }
+  // Battle scar slash across chest
+  const scarGeo = new THREE.CapsuleGeometry(0.025, 0.55, 3, 6);
+  const chestScar = new THREE.Mesh(scarGeo, scarMat);
+  chestScar.position.set(0.08, 0.74, 0.9);
+  chestScar.rotation.z = -0.68;
+  torso.add(chestScar);
+  geos.push(scarGeo);
 
   // Thick silverback hunch & muscular trapezius crest
   const hunchGeo = new THREE.SphereGeometry(0.68, 12, 10);
@@ -892,6 +994,7 @@ export function createGorillaBossModel(): GorillaBossModel {
       furMat.dispose();
       silverFurMat.dispose();
       skinMat.dispose();
+      scarMat.dispose();
       fangMat.dispose();
       gumMat.dispose();
       eyeMat.dispose();
@@ -911,19 +1014,20 @@ export function createZombieModel(): ZombieModel {
 
   const faceTex = makeZombieFaceTexture();
   const scrubTex = makeBloodyScrubTexture();
-  const skinMat = new THREE.MeshStandardMaterial({ color: 0x626b5b, roughness: 0.78 });
-  const faceMat = new THREE.MeshStandardMaterial({ map: faceTex, roughness: 0.72 });
-  const bloodMat = new THREE.MeshStandardMaterial({ color: 0x700606, roughness: 0.3, metalness: 0.1 });
-  const scrubMat = new THREE.MeshStandardMaterial({ map: scrubTex, roughness: 0.92 });
+  const skinMat = new THREE.MeshToonMaterial({ color: 0x677061, gradientMap: getAnimeGradientMap() });
+  const faceMat = new THREE.MeshToonMaterial({ map: faceTex, gradientMap: getAnimeGradientMap() });
+  const bloodMat = new THREE.MeshStandardMaterial({ color: 0x7a0508, roughness: 0.28, metalness: 0.12 });
+  const scrubMat = new THREE.MeshToonMaterial({ map: scrubTex, gradientMap: getAnimeGradientMap() });
   const teethMat = new THREE.MeshStandardMaterial({ color: 0xe6d4be, roughness: 0.4 });
-  const eyeMat = new THREE.MeshStandardMaterial({ color: 0xffd050, emissive: 0xff8008, emissiveIntensity: 3.1 });
-  const bladeMat = new THREE.MeshStandardMaterial({ color: 0x9aa2a6, roughness: 0.24, metalness: 0.92 });
+  const eyeMat = new THREE.MeshStandardMaterial({ color: 0xffd050, emissive: 0xff8008, emissiveIntensity: 3.4 });
+  const bladeMat = new THREE.MeshStandardMaterial({ color: 0xadb5ba, roughness: 0.2, metalness: 0.94 });
 
   const geos: THREE.BufferGeometry[] = [];
   const chestGeo = new THREE.CapsuleGeometry(0.24, 0.38, 6, 12);
   const chest = new THREE.Mesh(chestGeo, scrubMat);
   chest.scale.set(1.16, 1.0, 0.72);
   chest.position.y = 0.34;
+  addAnimeOutline(chest, 1.045);
   torso.add(chest);
 
   const head = new THREE.Group();
@@ -1533,16 +1637,20 @@ export function createWristwatchViewmodel(): WristwatchRig {
   dial.rotation.x = -Math.PI / 2 + 0.28;
   group.add(dial);
 
-  let lastSec = -1;
+  let lastSec = Number.NaN;
   const updateCountdown = (secondsLeft: number) => {
-    const s = Math.max(0, Math.floor(secondsLeft));
+    const s = Math.floor(secondsLeft);
     if (s === lastSec) return;
     lastSec = s;
-    const mm = String(Math.floor(s / 60)).padStart(2, '0');
-    const ss = String(s % 60).padStart(2, '0');
-    ctx.fillStyle = '#0e1314';
+    const isNeg = s < 0;
+    const absS = Math.abs(s);
+    const mm = String(Math.floor(absS / 60)).padStart(2, '0');
+    const ss = String(absS % 60).padStart(2, '0');
+    const display = isNeg ? `-${mm}:${ss}` : `${mm}:${ss}`;
+    const urgent = isNeg || s < 300;
+    ctx.fillStyle = isNeg ? '#1a0608' : '#0e1314';
     ctx.fillRect(0, 0, 256, 256);
-    ctx.strokeStyle = s < 300 ? '#ff4a3a' : '#8fd2be';
+    ctx.strokeStyle = urgent ? '#ff4a3a' : '#8fd2be';
     ctx.lineWidth = 10;
     ctx.beginPath();
     ctx.arc(128, 128, 112, 0, Math.PI * 2);
@@ -1557,14 +1665,14 @@ export function createWristwatchViewmodel(): WristwatchRig {
       ctx.lineTo(128 + Math.cos(a) * 102, 128 + Math.sin(a) * 102);
       ctx.stroke();
     }
-    ctx.fillStyle = s < 300 ? '#ff6454' : '#e4efe8';
-    ctx.font = 'bold 58px monospace';
+    ctx.fillStyle = urgent ? '#ff5544' : '#e4efe8';
+    ctx.font = isNeg ? 'bold 48px monospace' : 'bold 58px monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(`${mm}:${ss}`, 128, 126);
-    ctx.fillStyle = '#7b918a';
+    ctx.fillText(display, 128, 126);
+    ctx.fillStyle = isNeg ? '#ff8b80' : '#7b918a';
     ctx.font = 'bold 20px sans-serif';
-    ctx.fillText('STATUE', 128, 174);
+    ctx.fillText(isNeg ? 'OVERDUE' : 'STATUE', 128, 174);
     tex.needsUpdate = true;
   };
   updateCountdown(ZOMBIE_TIMER_SECONDS);

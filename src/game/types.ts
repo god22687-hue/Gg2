@@ -102,20 +102,72 @@ export const DEFAULT_F_KEY_BINDINGS: Record<FKeyCode, FKeyAction> = {
   F12: 'react_cheer',
 };
 
+export type CrosshairShape = 'circle' | 'dot' | 'triangle' | 'half_triangle' | 'cross';
+
+export interface MoveKeyBindings {
+  forward: string;
+  backward: string;
+  left: string;
+  right: string;
+  interact: string;
+}
+
+export const DEFAULT_MOVE_KEY_BINDINGS: MoveKeyBindings = {
+  forward: 'KeyW',
+  backward: 'KeyS',
+  left: 'KeyA',
+  right: 'KeyD',
+  interact: 'KeyE',
+};
+
+export function detectDevicePerformanceTier(): {
+  graphics: GraphicsQuality;
+  targetFps: TargetFps;
+  lowEndMode: boolean;
+} {
+  try {
+    const nav = navigator as Navigator & { deviceMemory?: number };
+    const cores = nav.hardwareConcurrency || 4;
+    const mem = nav.deviceMemory || 4;
+    const ua = nav.userAgent || '';
+    const isAndroidBoxOrOld =
+      /Android\s*(4|5|6|7|8|9)\b|AFT|TV|Box|MiTV|SmartTV/i.test(ua);
+    const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+
+    if (isAndroidBoxOrOld || mem <= 2 || cores <= 2) {
+      return { graphics: 'low', targetFps: 30, lowEndMode: true };
+    }
+    if (isMobile || mem <= 4 || cores <= 4) {
+      return { graphics: 'medium', targetFps: 60, lowEndMode: false };
+    }
+    return { graphics: 'high', targetFps: 144, lowEndMode: false };
+  } catch {
+    return { graphics: 'medium', targetFps: 60, lowEndMode: false };
+  }
+}
+
 export interface GameSettings {
   language: Language;
   sensitivity: number; // 0.5 - 2.0
   masterVolume: number; // 0 - 1
+  musicVolume: number; // 0 - 1 (game music & ambience)
+  micVolume: number; // 0 - 1 (WebRTC mic & chat)
+  reactionsVolume: number; // 0 - 1 (reactions & interactions)
   muted: boolean;
   graphics: GraphicsQuality;
   targetFps: TargetFps;
   smartPerformance: boolean;
+  lowEndMode: boolean;
+  autoQuality: boolean;
   orientation: OrientationMode;
   controlMode: ControlMode;
   showTouchControls: boolean;
   customIntroName: string | null;
   customBgmName: string | null;
   fKeyBindings: Record<FKeyCode, FKeyAction>;
+  crosshairShape: CrosshairShape;
+  crosshairSize: number; // 1..100 (default 20)
+  moveKeyBindings: MoveKeyBindings;
 }
 
 export type ItemKind =
@@ -464,7 +516,7 @@ export interface HudSnapshot {
   carryingTeammateId: string | null;
   ridingGurneyId: string | null;
   pushingGurneyId: string | null;
-  mpDeaths: number; // 0..5
+  mpDeaths: number; // 0..9
   banished: boolean;
   recallPartsCollected: number; // 0..8
   hasRecallDevice: boolean;
@@ -509,6 +561,38 @@ export interface HudSnapshot {
   powerRoute: 'east' | 'west' | 'elevator' | 'balanced';
   hasCheckpoint: boolean;
   visitorFlash: boolean;
+  // Phase 1 Cinematic, Boss, Zombie Patrol/Rest, 3 Interactive Robots & Direct Handoff
+  introCrossFade: number; // 0..1 smooth cross-fade between intro cuts
+  awakeningSkipVisible: boolean; // false at second 5
+  zombieRestMode: boolean; // 5-min safe rest in locked F4 Room 409
+  zombieRestSecondsLeft: number; // 0..300 sky-blue countdown
+  bossPurplePhase: boolean; // true when Gorilla <= 25% HP
+  slowMoActive: boolean; // 0.6x cinematic slow motion active
+  nearbyRobot: {
+    id: string;
+    nameAr: string;
+    nameEn: string;
+    poweredOn: boolean;
+    ownedByMe: boolean;
+    ownerName: string | null;
+    followPaused: boolean;
+    hasTape: boolean;
+    tapePlaying: boolean;
+    canInsertTape: boolean;
+    storageCount: number;
+    hasHealReady: boolean;
+  } | null;
+  robotStorageOpen: {
+    robotId: string;
+    nameAr: string;
+    nameEn: string;
+    items: InventoryItem[];
+  } | null;
+  robotBandagingProgress: number; // 0..1 over 3s auto-bandage
+  nearbyGiveTargetId: string | null;
+  nearbyGiveTargetName: string | null;
+  shoveFlashAlpha: number; // 0..1 subtle crimson screen flash when hit/shoved
+  smartCrosshairTarget: 'none' | 'item' | 'ally' | 'robot' | 'door';
 }
 
 export interface LocaleStrings {

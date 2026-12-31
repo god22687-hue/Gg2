@@ -57,6 +57,19 @@ import {
 } from './worldSystems';
 import { CctvMonitorWall } from './cctvSystem';
 import {
+  BreakableAnimeWall,
+  clampCameraAwayFromWalls,
+  CompanionRobotEntity,
+  createCompanionRobot,
+  DampedCameraShake,
+  drawRobotChestScreen,
+  evaluateSafeCameraOnCurve,
+  PersistentBloodSystem,
+  ROBOT_MAX_STORAGE,
+  robotHasBloodBag,
+  robotHasHealingItem,
+} from './phase1Systems';
+import {
   createCandleRig,
   createElevatorFuelGen,
   createFloorMapBoard,
@@ -109,13 +122,15 @@ import {
   WristwatchRig,
   ZOMBIE_TIMER_SECONDS,
 } from './bossAndHorror';
-import { RemoteSurvivorAvatar } from './remoteAvatar';
+import { GroundCrackAndFireFX } from './animeStyle';
+import { RemoteSurvivorAvatar, SURVIVOR_PROFILES } from './remoteAvatar';
 import {
   ActiveKeypadData,
   CLUE_NOTES,
   ClueNoteData,
   ControlMode,
   DeathCause,
+  DEFAULT_MOVE_KEY_BINDINGS,
   EmoteKind,
   F_KEYS,
   FKeyCode,
@@ -130,6 +145,7 @@ import {
   MAX_INVENTORY_SLOTS,
   MAX_SURVIVAL_DAYS,
   MicMode,
+  MoveKeyBindings,
   PingCategory,
   QuickPingMarker,
   ScreenMode,
@@ -409,7 +425,64 @@ export class HospitalEngine {
   private zombiePhase = 0;
   private zombieStepTimer = 0;
   private zombieKillCutscene = 0;
+  private zombieKillElapsed = 0;
+  private zombieKillAnchorX = 0;
+  private zombieKillAnchorZ = 0;
+  private zombieKillCrunchPlayed = false;
   private zombieKillAlpha = 0;
+  private zombieRestMode = false;
+  private zombieCycleTimer = 180.0; // 3 min patrol -> 5 min rest in locked Room 409!
+  private readonly zombieRestDuration = 300.0;
+  private readonly zombiePatrolDuration = 180.0;
+
+  // Phase 1 Directorial Systems: Time Scale (0.6x slow-mo), Damped Shake, CatmullRom Intro Curves,
+  // Breakable Anime Wall, Persistent Blood Decals (3 min), 5 Unified Intro Characters, 3 Robots
+  private timeScale = 1.0;
+  private slowMoTimer = 0;
+  private readonly camShake = new DampedCameraShake();
+  private introCrossFade = 0;
+  private introStingPlayed = false;
+  private introShatterPlayed = false;
+  private awakeningGaspPlayed = false;
+  private readonly introCorridorCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-12.5, 1.56, 5.78),
+    new THREE.Vector3(-5.0, 1.58, 5.78),
+    new THREE.Vector3(2.5, 1.55, 5.78),
+    new THREE.Vector3(9.5, 1.57, 5.78),
+    new THREE.Vector3(14.0, 1.56, 5.78),
+  ]);
+  private readonly introCorridorLook = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-4.0, 1.48, 5.78),
+    new THREE.Vector3(3.5, 1.48, 5.78),
+    new THREE.Vector3(10.5, 1.46, 5.78),
+    new THREE.Vector3(15.8, 1.44, 5.35),
+    new THREE.Vector3(16.6, 1.42, 4.95),
+  ]);
+  private readonly introFighters: RemoteSurvivorAvatar[] = [];
+  private readonly introFightersGroup = new THREE.Group();
+  private breakableRoofWall!: BreakableAnimeWall;
+  private persistentBlood!: PersistentBloodSystem;
+  private readonly robots: CompanionRobotEntity[] = [];
+  private robotDoorUnlocked = false;
+  private robotDoorAngle = 0;
+  private openRobotStorageId: string | null = null;
+  private robotBandageElapsed = 0;
+  private robotBandageActiveId: string | null = null;
+  private gorillaPurplePhase = false;
+  private gorillaLegendaryUsed = false;
+  private gorillaGrabbingPlayer = false;
+  private gorillaGrabTimer = 0;
+  private gorillaThrowActive = false;
+  private gorillaThrowLegendary = false;
+  private gorillaThrowElapsed = 0;
+  private gorillaThrowStart = new THREE.Vector3();
+  private gorillaThrowDir = new THREE.Vector3();
+  private gorillaRecoverTimer = 0;
+  private handReachAnim = 0;
+  private nearbyGiveTargetId: string | null = null;
+  private nearbyGiveTargetName: string | null = null;
+  private nearbyRobotId: string | null = null;
+  private robotScreenTick = 0;
 
   private readonly ghosts: {
     model: GhostModel;
@@ -522,6 +595,8 @@ export class HospitalEngine {
   // Animated Atmosphere
   private curtainLeft!: THREE.Mesh;
   private curtainRight!: THREE.Mesh;
+  private room404WindowUpdate: ((elapsed: number, lightningAlpha: number) => void) | null = null;
+  private combatFX!: GroundCrackAndFireFX;
   private ecgScreenMat!: THREE.MeshStandardMaterial;
   private ecgActive = true;
   private ecgLight!: THREE.PointLight;
@@ -748,11 +823,11 @@ export class HospitalEngine {
   private dragLastX = 0;
   private dragLastY = 0;
 
-  // Intro & Awakening state
+  // Intro & Awakening state (Guarantee 4: Master DeltaTime Accumulator, NO setTimeout drift!)
   private introElapsed = 0;
   private introLanguage: 'ar' | 'en' = 'ar';
   private awakeningTime = 0;
-  private readonly awakeningDuration = 12.2;
+  private readonly awakeningDuration = 5.0; // exact 5-second cinematic awakening!
   private yawnPlayed = false;
   private blackoutAlpha = 0;
   private hudReady = false;
@@ -794,7 +869,7 @@ export class HospitalEngine {
   private carriedById: string | null = null;
   private ridingGurneyId: string | null = null;
   private pushingGurneyId: string | null = null;
-  private mpDeaths = 0; // 0..5 (banished after 5th death!)
+  private mpDeaths = 0; // 0..9 (banished after 9th death!)
   private banished = false;
   private recallPartsSet = new Set<string>();
   private hasRecallDevice = false;
@@ -804,6 +879,16 @@ export class HospitalEngine {
   private boostedActive = false;
   private boostedTimer = 0;
   private shoveCooldown = 0;
+  private shoveVelX = 0;
+  private shoveVelZ = 0;
+  private shoveFlashAlpha = 0;
+  private fallingOffBuilding = false;
+  private fallVelY = 0;
+  private fallBlackoutTimer = 0;
+  private lowEndMode = false;
+  private moveKeyBindings: MoveKeyBindings = { ...DEFAULT_MOVE_KEY_BINDINGS };
+  private lowEndHemiLight: THREE.HemisphereLight | null = null;
+  private characterShadowLight: THREE.DirectionalLight | null = null;
   private bloodRespawnTimer = 0;
   private micMode: MicMode = 'team';
   private intercomActive = false;
@@ -881,7 +966,7 @@ export class HospitalEngine {
     domStyle.top = '0';
     domStyle.left = '0';
     domStyle.width = '100vw';
-    domStyle.height = '100vh';
+    domStyle.height = '100dvh';
     domStyle.overflow = 'hidden';
     domStyle.touchAction = 'none';
     domStyle.overscrollBehavior = 'none';
@@ -905,8 +990,8 @@ export class HospitalEngine {
     this.palette = createMaterialPalette(this.textures, this.isSoftwareGl);
     this.ecgTex = new ECGScreenTexture(maxAniso);
 
-    // Handheld flashlight spotlight — PRIMARY dynamic light source (no heavy shadow pass on mobile default)
-    this.flashlight = new THREE.SpotLight(0xfff4da, 0, 26, Math.PI * 0.2, 0.42, 1.25);
+    // Handheld flashlight spotlight — crisp strong anime-style beam (castShadow=false for 60 FPS)
+    this.flashlight = new THREE.SpotLight(0xfff5db, 0, 31, Math.PI * 0.19, 0.36, 1.15);
     this.flashlight.castShadow = false;
     this.flashlight.shadow.mapSize.width = 512;
     this.flashlight.shadow.mapSize.height = 512;
@@ -933,6 +1018,26 @@ export class HospitalEngine {
     this.lighterLight = new THREE.PointLight(0xff9f40, 0, 6.8, 1.6);
     this.lighterLight.castShadow = false;
     this.scene.add(this.lighterLight);
+
+    // Lightweight HemisphereLight for Low-End / Android Box 32GB mode (zero shadow pass)
+    this.lowEndHemiLight = new THREE.HemisphereLight(0x8aa0b2, 0x222624, 0.0);
+    this.scene.add(this.lowEndHemiLight);
+
+    // Character & Boss-only PCFSoftShadowMap key light (active ONLY in High quality mode)
+    this.characterShadowLight = new THREE.DirectionalLight(0xdce8f4, 0.0);
+    this.characterShadowLight.position.set(6, 14, 8);
+    this.characterShadowLight.castShadow = false;
+    this.characterShadowLight.shadow.mapSize.width = 512;
+    this.characterShadowLight.shadow.mapSize.height = 512;
+    this.characterShadowLight.shadow.camera.near = 1;
+    this.characterShadowLight.shadow.camera.far = 36;
+    const d = 14;
+    this.characterShadowLight.shadow.camera.left = -d;
+    this.characterShadowLight.shadow.camera.right = d;
+    this.characterShadowLight.shadow.camera.top = d;
+    this.characterShadowLight.shadow.camera.bottom = -d;
+    this.characterShadowLight.shadow.bias = -0.0008;
+    this.scene.add(this.characterShadowLight);
 
     // Mechanical Wristwatch attached to player camera (smoothly raises while held!)
     this.wristwatch.group.position.set(-0.22, -0.58, -0.34);
@@ -1039,6 +1144,42 @@ export class HospitalEngine {
     this.gorillaModel.group.position.set(this.gorillaX, ROOF_Y, this.gorillaZ);
     this.gorillaModel.group.rotation.y = this.gorillaYaw;
     this.rooftop.group.add(this.gorillaModel.group);
+
+    // Breakable anime-style cube wall on Rooftop for Gorilla's Legendary Purple Throw!
+    this.breakableRoofWall = new BreakableAnimeWall(6.8, ROOF_Y, -3.5, 8, 6);
+    this.rooftop.group.add(this.breakableRoofWall.group);
+
+    // 3-minute persistent blood splatter pool + Anime ground fracture cracks/fire/smoke FX
+    this.persistentBlood = new PersistentBloodSystem(54);
+    this.scene.add(this.persistentBlood.group);
+    this.combatFX = new GroundCrackAndFireFX(this.scene);
+
+    // 5 unified organic anime survivors (Sarah, Mark, David, Daniel, Emily) — single source of truth!
+    const fighterColors = ['#d95a6f', '#f0a642', '#6ea8ff', '#8ea1b2', '#4ad0b2'];
+    const fighterPositions: [number, number, number][] = [
+      [-1.5, 1.8, -1.9],
+      [-2.8, -2.6, -0.7],
+      [0.4, 2.2, -2.4],
+      [0.9, -2.1, -0.8],
+      [-4.2, 3.1, -2.7],
+    ];
+    for (let i = 0; i < 5; i++) {
+      const av = new RemoteSurvivorAvatar(`intro_f_${i}`, SURVIVOR_PROFILES[i].nameAr, fighterColors[i], i);
+      const [fx, fz, fyaw] = fighterPositions[i];
+      av.group.position.set(fx, ROOF_Y, fz);
+      av.group.rotation.y = fyaw;
+      this.introFighters.push(av);
+      this.introFightersGroup.add(av.group);
+    }
+    this.introFightersGroup.visible = false;
+    this.rooftop.group.add(this.introFightersGroup);
+
+    // 3 Interactive Non-Combat Companion Robots (Room 406 F4, behind Gorilla on Rooftop, Basement B1)
+    const r1 = createCompanionRobot('robot_f4_406', 'روبوت الجناح 406', 'Ward 406 Bot', 0, 13.2, 0, 2.15, 0);
+    const r2 = createCompanionRobot('robot_roof', 'روبوت السطح', 'Rooftop Bot', ROOF_FLOOR_IDX, -10.8, ROOF_Y, -0.3, Math.PI / 2);
+    const r3 = createCompanionRobot('robot_b1', 'روبوت القبو B1', 'Basement Bot', BASEMENT_FLOOR_IDX, -5.8, BASEMENT_Y, 7.8, Math.PI);
+    this.robots.push(r1, r2, r3);
+    for (const rb of this.robots) this.scene.add(rb.group);
 
     this.zombieModel.group.position.set(this.zombieX, ROOF_Y, this.zombieZ);
     this.zombieModel.group.visible = false;
@@ -2112,6 +2253,19 @@ export class HospitalEngine {
         labelEn: 'Floor 3 Descent Gate (Gorilla Key)',
       }),
     });
+    this.interactables.push({
+      id: 'roof_robot_door',
+      floorIdx: ROOF_FLOOR_IDX,
+      mesh: this.rooftop.robotDoorHit,
+      maxDist: 2.8,
+      active: () => !this.robotDoorUnlocked,
+      prompt: () => ({
+        id: 'roof_robot_door',
+        kind: 'door_open',
+        labelAr: this.gorillaDead ? 'فتح غرفة روبوت السطح' : 'مقفل — اهزم الغوريلا أولًا',
+        labelEn: this.gorillaDead ? 'Open Rooftop Robot Room' : 'Locked — Defeat Gorilla First',
+      }),
+    });
 
     // 6. STRICTLY ONLY 2 Spray Paint Cans in the ENTIRE hospital (Floor 4 + Floor 2, 25 marks each!)
     this.registerWorldItem(
@@ -2236,18 +2390,20 @@ export class HospitalEngine {
     // E. 2 Metal Lighters + 8 Warm Candles (also warm players during Blizzard!)
     this.registerWorldItem('lighter_f4', 'lighter', 0, this.builtWorld.floorGroups[0], new THREE.Vector3(3.1, 0.02, 6.75), 0.4, undefined, undefined, 100, 100);
     this.registerWorldItem('lighter_f2', 'lighter', 2, this.builtWorld.floorGroups[2], new THREE.Vector3(-4.5, 0.02, 4.7), -0.25, undefined, undefined, 100, 100);
-    const candleSpots: [number, number, number, number][] = [
-      [0, 6.8, 0.0, 4.65],
-      [0, -9.2, 0.0, 6.75],
-      [1, 4.2, 0.0, 4.65],
-      [1, -7.8, 0.0, 6.75],
-      [2, 2.5, 0.0, 6.75],
-      [3, -10.5, 0.0, 4.65],
-      [BASEMENT_FLOOR_IDX, -11.5, 0.0, 10.2],
-      [ROOF_FLOOR_IDX, 2.0, 0.0, 2.5],
+    // Candles placed strictly on WALL SCONCES or TABLES — NEVER on the floor!
+    // Strong warm orange-reddish glow covering 4.5m radius.
+    const candleSpots: [number, number, number, number, boolean][] = [
+      [0, 6.8, 1.48, 4.42, true],
+      [0, -9.2, 1.48, 7.05, true],
+      [1, 4.2, 1.48, 4.42, true],
+      [1, -7.8, 1.48, 7.05, true],
+      [2, 2.5, 1.48, 7.05, true],
+      [3, -10.5, 1.48, 4.42, true],
+      [BASEMENT_FLOOR_IDX, -11.5, 1.48, 10.65, true],
+      [ROOF_FLOOR_IDX, 2.0, 1.38, 2.5, true],
     ];
-    candleSpots.forEach(([cf, cx, cy, cz], idx) => {
-      const c = createCandleRig(cx, cy, cz);
+    candleSpots.forEach(([cf, cx, cy, cz, wallMounted], idx) => {
+      const c = createCandleRig(cx, cy, cz, wallMounted);
       if (cf === BASEMENT_FLOOR_IDX) this.phase3.basementGroup.add(c.group);
       else if (cf === ROOF_FLOOR_IDX) this.rooftop.group.add(c.group);
       else this.builtWorld.floorGroups[cf].add(c.group);
@@ -2566,6 +2722,7 @@ export class HospitalEngine {
     g.add(win.group);
     this.curtainLeft = win.curtainLeft;
     this.curtainRight = win.curtainRight;
+    this.room404WindowUpdate = win.updateVista;
 
     // Door 404 (requires Brass Key from nightstand drawer!)
     const door404 = createHospitalDoor(this.palette, this.textures.plaque404);
@@ -2896,13 +3053,14 @@ export class HospitalEngine {
   private updateCulling(): void {
     const inStairwell = this.playerX > 16.2;
     const isMenuOrIntro = this.mode === 'menu' || this.mode === 'intro' || this.mode === 'awakening';
-    const introShowBasement = this.mode === 'intro' && this.introElapsed >= 10.2 && this.introElapsed < 12.8;
-    const introShowCourtyard = this.mode === 'intro' && this.introElapsed >= 12.8 && this.introElapsed < 15.4;
+    const introShowMonsters = this.mode === 'intro' && this.introElapsed >= 6.0 && this.introElapsed < 9.0;
+    const introShowBasement = this.mode === 'intro' && this.introElapsed >= 9.0 && this.introElapsed < 12.0;
+    const introShowRoof = this.mode === 'intro' && this.introElapsed >= 12.0 && this.introElapsed <= 18.2;
 
     for (let f = 0; f < this.builtWorld.floorGroups.length; f++) {
       const fg = this.builtWorld.floorGroups[f];
       if (isMenuOrIntro) {
-        fg.visible = !introShowBasement && !introShowCourtyard && f === 0;
+        fg.visible = !introShowBasement && !introShowRoof && f === 0;
       } else if (inStairwell) {
         fg.visible = Math.abs(f - this.activeFloorIdx) <= 1;
       } else if (this.activeFloorIdx === COURTYARD_FLOOR_IDX) {
@@ -2914,10 +3072,26 @@ export class HospitalEngine {
       }
     }
 
-    // Rooftop visibility (shown when on Rooftop or ascending Floor 4 stairwell)
+    // Exterior & Basement visibility synced cleanly with exact 18s intro beats
+    if (this.mode === 'intro') {
+      this.phase3.basementGroup.visible = introShowBasement;
+      this.exterior.group.visible = this.introElapsed < 3.5;
+    }
+
+    // Rooftop visibility (shown on Rooftop, ascending F4 stairwell, OR intro 12-18s!)
     this.rooftop.group.visible =
-      !isMenuOrIntro &&
-      (this.activeFloorIdx === ROOF_FLOOR_IDX || (this.activeFloorIdx === 0 && this.playerX > 15.2));
+      introShowRoof ||
+      (!isMenuOrIntro &&
+        (this.activeFloorIdx === ROOF_FLOOR_IDX || (this.activeFloorIdx === 0 && this.playerX > 15.2)));
+
+    this.introFightersGroup.visible = this.mode === 'intro' && this.introElapsed >= 12.0 && this.introElapsed < 16.0;
+
+    // Show Stalker/Ghost briefly during 6-9s monster showcase from a safe distance
+    if (introShowMonsters) {
+      this.stalkerModel.group.visible = true;
+      this.stalkerModel.group.position.set(11.5, 0, 5.78);
+      this.stalkerModel.group.rotation.y = -Math.PI / 2;
+    }
 
     // Switch Boss OST seamlessly when on Rooftop with living Gorilla
     const shouldPlayBossOst =
@@ -2930,14 +3104,21 @@ export class HospitalEngine {
       this.audio.stopBossOST(true);
     }
 
-    // Zombie model visibility matches player floor + 18m distance culling
+    // Zombie model visibility: shown during intro 17-18s statue exit OR active floor during gameplay
     const zDistCull = Math.hypot(this.playerX - this.zombieX, this.playerZ - this.zombieZ);
+    const introShowZombie = this.mode === 'intro' && this.introElapsed >= 16.8;
     this.zombieModel.group.visible =
-      this.zombieActive &&
-      !isMenuOrIntro &&
-      zDistCull <= 18 &&
-      (this.zombieFloorIdx === this.activeFloorIdx ||
-        (inStairwell && Math.abs(this.zombieFloorIdx - this.activeFloorIdx) <= 1));
+      introShowZombie ||
+      (this.zombieActive &&
+        !isMenuOrIntro &&
+        zDistCull <= 24 &&
+        (this.zombieFloorIdx === this.activeFloorIdx ||
+          (inStairwell && Math.abs(this.zombieFloorIdx - this.activeFloorIdx) <= 1)));
+
+    // Companion robots visibility by active floor
+    for (const rb of this.robots) {
+      rb.group.visible = !isMenuOrIntro && rb.floorIdx === this.activeFloorIdx;
+    }
 
     // Cull ghosts, haunted wheelchairs, bat swarms, and mannequins strictly by active floor & 18m distance
     for (const gh of this.ghosts) {
@@ -3015,10 +3196,9 @@ export class HospitalEngine {
     // Courtyard visibility
     const exitDoor = this.allDoors.get('main_exit_door');
     this.phase3.courtyardGroup.visible =
-      introShowCourtyard ||
-      (!isMenuOrIntro &&
-        (this.activeFloorIdx === COURTYARD_FLOOR_IDX ||
-          (this.activeFloorIdx === 3 && (this.playerX < -18 || Boolean(exitDoor?.open)))));
+      !isMenuOrIntro &&
+      (this.activeFloorIdx === COURTYARD_FLOOR_IDX ||
+        (this.activeFloorIdx === 3 && (this.playerX < -18 || Boolean(exitDoor?.open))));
 
     // Stalker model visibility matches active/adjacent visible floor + 18m distance culling
     const sDistFloors = Math.abs(this.stalkerFloorIdx - this.activeFloorIdx);
@@ -3366,6 +3546,18 @@ export class HospitalEngine {
     this.gorillaDead = false;
     this.gorillaKeyDropped = false;
     this.gorillaRoared = false;
+    this.gorillaPurplePhase = false;
+    this.gorillaLegendaryUsed = false;
+    this.gorillaGrabbingPlayer = false;
+    this.gorillaGrabTimer = 0;
+    this.gorillaThrowActive = false;
+    this.gorillaThrowLegendary = false;
+    this.gorillaThrowElapsed = 0;
+    this.gorillaRecoverTimer = 0;
+    this.gorillaModel.furMat.emissive.setHex(0x000000);
+    this.gorillaModel.furMat.emissiveIntensity = 0;
+    this.gorillaModel.eyeMat.color.setHex(0xff3b1a);
+    this.gorillaModel.eyeMat.emissive.setHex(0xff1e00);
     this.gorillaX = -8.2;
     this.gorillaZ = 0.2;
     this.gorillaYaw = Math.PI / 2;
@@ -3373,15 +3565,60 @@ export class HospitalEngine {
     this.gorillaModel.group.position.set(this.gorillaX, ROOF_Y, this.gorillaZ);
     this.gorillaModel.group.rotation.set(0, this.gorillaYaw, 0);
 
+    // Reset Rooftop robot door (RED LED while Gorilla alive) & breakable anime wall
+    this.robotDoorUnlocked = false;
+    this.robotDoorAngle = 0;
+    this.rooftop.robotDoorPivot.rotation.y = 0;
+    this.rooftop.robotDoorLedMat.color.setHex(0xff2b2b);
+    this.rooftop.robotDoorLedMat.emissive.setHex(0xff1616);
+    this.collisions.setEnabled(this.rooftop.robotDoorColliderId, true);
+    this.breakableRoofWall?.reset();
+    this.persistentBlood?.reset();
+
+    // Reset 3 interactive companion robots
+    for (const rb of this.robots) {
+      rb.x = rb.homeX;
+      rb.z = rb.homeZ;
+      rb.floorIdx = rb.homeFloorIdx;
+      rb.y = rb.homeFloorIdx === ROOF_FLOOR_IDX ? ROOF_Y : rb.homeFloorIdx === BASEMENT_FLOOR_IDX ? BASEMENT_Y : 0;
+      rb.ownerId = null;
+      rb.ownerName = null;
+      rb.poweredOn = false;
+      rb.followPaused = false;
+      rb.headingToSpawnRoom = false;
+      rb.storage = [];
+      rb.hasTape = false;
+      rb.tapePlaying = false;
+      rb.tapeElapsed = 0;
+      rb.ownerBeacon.visible = false;
+      rb.group.position.set(rb.x, rb.y, rb.z);
+      drawRobotChestScreen(rb, 0);
+    }
+    this.openRobotStorageId = null;
+    this.robotBandageElapsed = 0;
+    this.robotBandageActiveId = null;
+
     this.rooftop.statueGroup.visible = true;
     this.rooftop.statueDebris.visible = false;
+    for (const ch of this.rooftop.statueRockChunks) {
+      const bp = ch.userData.basePos as THREE.Vector3 | undefined;
+      if (bp) ch.position.copy(bp);
+      ch.rotation.set(0, 0, 0);
+    }
     this.zombieActive = false;
+    this.zombieRestMode = false;
+    this.zombieCycleTimer = this.zombiePatrolDuration;
     this.zombieX = -14.5;
     this.zombieZ = 7.2;
     this.zombieFloorIdx = ROOF_FLOOR_IDX;
     this.zombieModel.group.visible = false;
     this.zombieKillCutscene = 0;
+    this.zombieKillElapsed = 0;
+    this.zombieKillCrunchPlayed = false;
     this.zombieKillAlpha = 0;
+    this.timeScale = 1.0;
+    this.slowMoTimer = 0;
+    this.camShake.reset();
     this.batOverlayAlpha = 0;
     this.knockdownAlpha = 0;
 
@@ -3504,6 +3741,11 @@ export class HospitalEngine {
     this.resetGameplayState();
     this.mode = 'intro';
     this.introElapsed = 0;
+    this.introCrossFade = 0;
+    this.introShatterPlayed = false;
+    this.introStingPlayed = false;
+    this.timeScale = 1.0;
+    this.slowMoTimer = 0;
     this.dayCount = 1;
     this.respawnText = null;
     this.deathCause = null;
@@ -3516,8 +3758,8 @@ export class HospitalEngine {
     this.blackoutAlpha = 0;
     this.hudReady = false;
     this.paused = false;
-    this.introBoostHemi.intensity = 0.92;
-    this.introBoostDir.intensity = 1.05;
+    this.introBoostHemi.intensity = 1.05;
+    this.introBoostDir.intensity = 1.15;
     const fog = this.scene.fog as THREE.FogExp2 | null;
     if (fog) {
       fog.color.setHex(0x09131c);
@@ -3526,40 +3768,15 @@ export class HospitalEngine {
     this.exterior.group.visible = true;
     this.updateCulling();
 
-    // Strict engine-level fallback timers: guarantee intro ALWAYS transitions
-    // through 2.0s blackout -> awakening bed even if audio fails, stalls, or is muted.
-    this.introBlackoutTimerId = window.setTimeout(() => {
-      if (this.disposed || this.mode !== 'intro') return;
-      this.blackoutAlpha = 1;
-      this.emitHud();
-    }, 18250);
-
-    this.introCompleteTimerId = window.setTimeout(() => {
-      if (this.disposed || this.mode !== 'intro') return;
-      this.audio.stopIntroSequence();
-      this.beginAwakening();
-    }, 20350);
-
+    // Guarantee 4: Intro timeline is driven strictly by Master DeltaTime Accumulator in loop()!
+    // Audio plays alongside it without controlling cutscene timing.
     void this.audio
       .startIntroSequence(
-        (sec) => {
-          if (this.mode !== 'intro') return;
-          this.introElapsed = sec;
-          this.updateCulling();
-        },
-        () => {
-          if (this.mode !== 'intro') return;
-          this.blackoutAlpha = 1;
-          this.emitHud();
-        },
-        () => {
-          if (this.mode !== 'intro') return;
-          this.beginAwakening();
-        },
+        () => {},
+        () => {},
+        () => {},
       )
-      .catch(() => {
-        // Fallback timers handle transition smoothly even if audio throws.
-      });
+      .catch(() => {});
     this.emitHud();
   }
 
@@ -3567,6 +3784,9 @@ export class HospitalEngine {
     if (this.mode !== 'intro') return;
     this.clearIntroFallbackTimers();
     this.audio.stopIntroSequence();
+    this.timeScale = 1.0;
+    this.slowMoTimer = 0;
+    this.introCrossFade = 0;
     this.beginAwakening();
   }
 
@@ -3575,9 +3795,13 @@ export class HospitalEngine {
     this.clearIntroFallbackTimers();
     this.mode = 'awakening';
     this.awakeningTime = 0;
+    this.awakeningGaspPlayed = false;
     this.yawnPlayed = false;
     this.hudReady = false;
     this.blackoutAlpha = 0;
+    this.introCrossFade = 0;
+    this.timeScale = 1.0;
+    this.slowMoTimer = 0;
     this.respawnText = null;
     this.deathCause = null;
     this.deathMessage = null;
@@ -3695,6 +3919,48 @@ export class HospitalEngine {
     this.sensitivity = sens;
   }
 
+  setMoveKeyBindings(bindings: MoveKeyBindings): void {
+    this.moveKeyBindings = { ...bindings };
+  }
+
+  setLowEndMode(enabled: boolean): void {
+    this.lowEndMode = enabled;
+    if (this.lowEndHemiLight) {
+      this.lowEndHemiLight.intensity = enabled ? 0.55 : 0.0;
+    }
+    if (enabled) {
+      this.renderer.shadowMap.enabled = false;
+      if (this.characterShadowLight) {
+        this.characterShadowLight.castShadow = false;
+        this.characterShadowLight.intensity = 0.0;
+      }
+      this.basePixelRatio = 0.72;
+      this.renderer.setPixelRatio(this.basePixelRatio);
+    }
+  }
+
+  private applyCharacterShadowFlag(enabled: boolean): void {
+    this.renderer.shadowMap.enabled = enabled;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    if (this.characterShadowLight) {
+      this.characterShadowLight.castShadow = enabled;
+      this.characterShadowLight.intensity = enabled ? 0.45 : 0.0;
+    }
+    // Cast shadows strictly on characters & bosses only (never heavy walls/furniture!)
+    this.remoteAvatars.forEach((av) => {
+      av.group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) obj.castShadow = enabled;
+      });
+    });
+    this.gorillaModel.group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) obj.castShadow = enabled;
+    });
+    this.zombieModel.group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) obj.castShadow = enabled;
+    });
+    this.flashlight.castShadow = false;
+  }
+
   setGraphics(quality: GraphicsQuality): void {
     if (this.isSoftwareGl) {
       this.basePixelRatio = 1;
@@ -3702,23 +3968,25 @@ export class HospitalEngine {
       return;
     }
     const base = Math.min(window.devicePixelRatio || 1, 1.5);
-    if (quality === 'high') {
+    if (this.lowEndMode || quality === 'low') {
+      this.basePixelRatio = this.lowEndMode ? 0.72 : 0.85;
+      this.applyCharacterShadowFlag(false);
+      if (this.lowEndHemiLight) this.lowEndHemiLight.intensity = this.lowEndMode ? 0.55 : 0.22;
+    } else if (quality === 'high') {
       this.basePixelRatio = Math.min(base, 1.25);
-      this.renderer.shadowMap.enabled = false;
-    } else if (quality === 'medium') {
-      this.basePixelRatio = 1.0;
-      this.renderer.shadowMap.enabled = false;
+      this.applyCharacterShadowFlag(true);
+      if (this.lowEndHemiLight) this.lowEndHemiLight.intensity = 0.0;
     } else {
-      this.basePixelRatio = 0.85;
-      this.renderer.shadowMap.enabled = false;
+      this.basePixelRatio = 1.0;
+      this.applyCharacterShadowFlag(false);
+      if (this.lowEndHemiLight) this.lowEndHemiLight.intensity = 0.0;
     }
     this.renderer.setPixelRatio(this.basePixelRatio * this.smartScaleFactor);
-    this.flashlight.castShadow = false;
   }
 
   /**
    * Smart Performance Mode & Target FPS selector (30 / 60 / 90 / 120 / 144 FPS).
-   * Keeps pixelRatio = 1 by default on mobile and shadows disabled for silky-smooth speed.
+   * Uncapped frame pacing for 144Hz desktop monitors; adaptive scaling for weaker devices.
    */
   setPerformanceProfile(fps: TargetFps, smartPerf: boolean): void {
     this.targetFps = fps;
@@ -3730,15 +3998,15 @@ export class HospitalEngine {
       return;
     }
     const dpr = window.devicePixelRatio || 1;
-    if (fps <= 60) {
+    if (this.lowEndMode) {
+      this.basePixelRatio = 0.72;
+      this.applyCharacterShadowFlag(false);
+    } else if (fps <= 60) {
       this.basePixelRatio = 1.0;
-      this.renderer.shadowMap.enabled = false;
     } else if (fps === 90) {
       this.basePixelRatio = Math.min(dpr, 1.15);
-      this.renderer.shadowMap.enabled = false;
     } else {
       this.basePixelRatio = Math.min(dpr, 1.25);
-      this.renderer.shadowMap.enabled = false;
     }
     this.renderer.setPixelRatio(this.basePixelRatio);
     this.flashlight.castShadow = false;
@@ -3911,6 +4179,8 @@ export class HospitalEngine {
     this.shoveCooldown = 1.6;
     _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
     this.audio.playShoveThud();
+    // Immediately show 0.25s crimson body flash & 1.0s red overhead name badge on victim
+    this.remoteAvatars.get(this.nearbyShoveId)?.triggerHitFlash();
     this.emitWorldEvent({
       kind: 'shove',
       targetId: this.nearbyShoveId,
@@ -4163,6 +4433,18 @@ export class HospitalEngine {
       if (!aliveIds.has(id)) {
         avatar.dispose();
         this.remoteAvatars.delete(id);
+        // If owner disconnected, release their companion robot so a new player can claim it!
+        for (const rb of this.robots) {
+          if (rb.ownerId === id) {
+            rb.ownerId = null;
+            rb.ownerName = null;
+            rb.poweredOn = false;
+            rb.followPaused = false;
+            rb.headingToSpawnRoom = false;
+            rb.ownerBeacon.visible = false;
+            drawRobotChestScreen(rb, this.elapsed);
+          }
+        }
       }
     });
   }
@@ -4188,6 +4470,13 @@ export class HospitalEngine {
             d.ledMat.emissive.setHex(0x1fd16a);
           }
           this.updateCulling();
+        }
+      } else if (ev.kind === 'robot_door_unlock') {
+        if (!this.robotDoorUnlocked) {
+          this.robotDoorUnlocked = true;
+          this.collisions.setEnabled(this.rooftop.robotDoorColliderId, false);
+          this.rooftop.robotDoorLedMat.color.setHex(0x38ff8c);
+          this.rooftop.robotDoorLedMat.emissive.setHex(0x18e06c);
         }
       } else if (ev.kind === 'container') {
         const c = this.allContainers.get(ev.containerId);
@@ -4312,18 +4601,16 @@ export class HospitalEngine {
           this.emitHud();
         }
       } else if (ev.kind === 'shove') {
+        // Third-party viewers also see the victim flash red (0.25s body + 1.0s overhead name)
+        this.remoteAvatars.get(ev.targetId)?.triggerHitFlash();
         if (ev.targetId === this.localPlayerId && !this.downed && !this.banished) {
           this.health = Math.max(5, this.health - 5); // 0.5 / 10 health damage
-          this.screenShake = 0.25;
-          this.collisions.resolveCircle(
-            this.playerX + ev.dirX * 0.72,
-            this.playerZ + ev.dirZ * 0.72,
-            PLAYER_RADIUS,
-            _resolveOut,
-            this.activeFloorIdx,
-          );
-          this.playerX = _resolveOut.x;
-          this.playerZ = _resolveOut.z;
+          this.screenShake = Math.max(this.screenShake, 0.28);
+          this.shoveFlashAlpha = 0.42;
+          // Pure horizontal XZ knockback velocity (ZERO vertical lift / ceiling launch!)
+          const dLen = Math.hypot(ev.dirX, ev.dirZ) || 1;
+          this.shoveVelX = (ev.dirX / dLen) * 5.2;
+          this.shoveVelZ = (ev.dirZ / dLen) * 5.2;
           this.audio.playShoveThud();
           this.emitHud();
         }
@@ -4360,6 +4647,12 @@ export class HospitalEngine {
         if (!this.gorillaDead) {
           this.gorillaHp = Math.min(this.gorillaHp, ev.hp);
           this.gorillaFlashTimer = 0.16;
+          if (!this.gorillaPurplePhase && this.gorillaHp > 0 && this.gorillaHp <= Math.ceil(GORILLA_MAX_HP * 0.25)) {
+            this.gorillaPurplePhase = true;
+            this.gorillaModel.eyeMat.color.setHex(0xb84aff);
+            this.gorillaModel.eyeMat.emissive.setHex(0x8814ff);
+            this.audio.playGorillaRoarPurple();
+          }
         }
       } else if (ev.kind === 'gorilla_dead') {
         if (!this.gorillaDead) {
@@ -4368,6 +4661,8 @@ export class HospitalEngine {
           this.bossOstOn = false;
           this.audio.stopBossOST(true);
           this.audio.playGorillaRoar();
+          this.rooftop.robotDoorLedMat.color.setHex(0x38ff8c);
+          this.rooftop.robotDoorLedMat.emissive.setHex(0x18e06c);
           this.spawnGorillaKey(ev.dropX, ev.dropZ);
           this.callbacks.onTransientMessage('gorilla_defeated');
         }
@@ -4395,6 +4690,42 @@ export class HospitalEngine {
         else this.barricadedDoors.delete(ev.doorId);
       } else if (ev.kind === 'mimic_laugh') {
         this.audio.playMimicLaughFade();
+      } else if (ev.kind === 'direct_give') {
+        if (ev.targetId === this.localPlayerId) {
+          this.addItemToInventoryOrDrop(ev.item);
+          this.audio.playRobotChime('tape');
+          this.callbacks.onTransientMessage('picked', ev.item.nameAr);
+        }
+      } else if (ev.kind === 'robot_state') {
+        const rb = this.robots.find((r) => r.id === ev.robotId);
+        if (rb) {
+          rb.ownerId = ev.ownerId;
+          rb.ownerName = ev.ownerName;
+          rb.ownerColor = ev.ownerColor;
+          rb.poweredOn = ev.poweredOn;
+          rb.followPaused = ev.followPaused;
+          rb.storage = [...ev.storage];
+          rb.hasTape = ev.hasTape;
+          rb.tapePlaying = ev.tapePlaying;
+          rb.ownerBeacon.visible = Boolean(ev.ownerId);
+          rb.ownerBeaconMat.color.set(ev.ownerColor);
+          drawRobotChestScreen(rb, this.elapsed);
+        }
+      } else if (ev.kind === 'gorilla_legendary_throw') {
+        if (!this.breakableRoofWall.isBroken) {
+          this.breakableRoofWall.shatter(ev.impactX, ev.impactZ, ev.dirX, ev.dirZ);
+          this.combatFX?.spawnImpact(ev.impactX, ROOF_Y, ev.impactZ, 'legendary');
+          this.audio.playAnimeWallSmash();
+          this.audio.playGroundImpactThud(true);
+          this.camShake.setMin(0.85);
+          this.slowMoTimer = 1.6;
+        }
+      } else if (ev.kind === 'zombie_phase') {
+        this.zombieActive = ev.active;
+        this.zombieRestMode = ev.resting;
+        this.zombieCycleTimer = ev.restLeft;
+      } else if (ev.kind === 'blood_splat') {
+        this.persistentBlood.spawnSplatter(ev.x, ev.y, ev.z, ev.floorIdx, 6, true);
       } else if (ev.kind === 'escaped' && this.mode === 'playing') {
         this.mode = 'escaped';
         this.audio.playVictoryChord();
@@ -4685,6 +5016,31 @@ export class HospitalEngine {
     const item = this.inventory[this.selectedSlot];
     if (!item) return;
 
+    // Direct hand-to-hand item handoff if looking at a teammate within 1.0m!
+    if (this.nearbyGiveTargetId) {
+      const giveCopy: InventoryItem = { ...item, quantity: 1 };
+      if (item.kind === 'flashlight') this.flashlightOn = false;
+      if (item.kind === 'uv_flashlight') this.uvOn = false;
+      const qty = item.quantity ?? 1;
+      if (qty > 1) {
+        item.quantity = qty - 1;
+      } else {
+        this.inventory[this.selectedSlot] = null;
+        this.inspectedItemHint = null;
+      }
+      this.handReachAnim = 1.0;
+      this.audio.playRobotChime('tape');
+      this.emitWorldEvent({
+        kind: 'direct_give',
+        fromId: this.localPlayerId,
+        targetId: this.nearbyGiveTargetId,
+        item: giveCopy,
+      });
+      this.callbacks.onTransientMessage('picked', `→ ${this.nearbyGiveTargetName ?? ''}`);
+      this.emitHud();
+      return;
+    }
+
     if (item.kind === 'flashlight') this.flashlightOn = false;
     if (item.kind === 'uv_flashlight') this.uvOn = false;
     const qty = item.quantity ?? 1;
@@ -4697,9 +5053,10 @@ export class HospitalEngine {
 
     const ent = this.worldItems.find((w) => w.uid === item.uid);
     if (ent) {
+      // Exact 1.0m drop distance directly in front of player!
       _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
-      const dropX = this.playerX + _forward.x * 0.65;
-      const dropZ = this.playerZ + _forward.z * 0.65;
+      const dropX = this.playerX + _forward.x * 1.0;
+      const dropZ = this.playerZ + _forward.z * 1.0;
       this.collisions.resolveCircle(dropX, dropZ, 0.14, _resolveOut, this.activeFloorIdx);
 
       // If dropping 1 unit from a stack, spawn an independent clone so the remaining stack stays unique
@@ -4789,21 +5146,37 @@ export class HospitalEngine {
     this.audio.playWeaponHit();
     this.screenShake = Math.max(this.screenShake, 0.08);
 
-    // Check Rooftop Black Gorilla Boss hit!
+    // Check Rooftop Black Gorilla Boss hit! (Exact 15 hits to kill, blood splatter, rescue grabbed ally!)
     if (this.activeFloorIdx === ROOF_FLOOR_IDX && !this.gorillaDead) {
       const gd = Math.hypot(this.gorillaX - this.playerX, this.gorillaZ - this.playerZ);
-      if (gd < 3.6) {
-        const dmg = this.getWeaponDamage();
-        this.gorillaHp = Math.max(0, this.gorillaHp - dmg);
-        this.gorillaFlashTimer = 0.18;
-        this.screenShake = Math.max(this.screenShake, 0.16);
+      if (gd < 3.85) {
+        this.gorillaHp = Math.max(0, this.gorillaHp - 1);
+        this.gorillaFlashTimer = 0.2;
+        this.camShake.setMin(0.45);
         this.audio.playGorillaSlam();
+        this.persistentBlood.spawnSplatter(this.gorillaX, ROOF_Y, this.gorillaZ, ROOF_FLOOR_IDX, 4, true);
+        this.emitWorldEvent({ kind: 'blood_splat', x: this.gorillaX, y: ROOF_Y, z: this.gorillaZ, floorIdx: ROOF_FLOOR_IDX });
         this.emitWorldEvent({ kind: 'gorilla_hit', hp: this.gorillaHp });
+        // If Gorilla was grabbing local player, rescue instantly!
+        if (this.gorillaGrabbingPlayer) {
+          this.gorillaGrabbingPlayer = false;
+          this.gorillaGrabTimer = 0;
+        }
+        // Trigger Enraged Purple Phase at <= 25% HP (<= 4 hits left out of 15!)
+        if (!this.gorillaPurplePhase && this.gorillaHp > 0 && this.gorillaHp <= Math.ceil(GORILLA_MAX_HP * 0.25)) {
+          this.gorillaPurplePhase = true;
+          this.gorillaModel.eyeMat.color.setHex(0xb84aff);
+          this.gorillaModel.eyeMat.emissive.setHex(0x8814ff);
+          this.audio.playGorillaRoarPurple();
+        }
         if (this.gorillaHp <= 0) {
           this.gorillaDead = true;
           this.bossOstOn = false;
           this.audio.stopBossOST(true);
           this.audio.playGorillaRoar();
+          // Turn Rooftop Robot Room Lock LED GREEN immediately!
+          this.rooftop.robotDoorLedMat.color.setHex(0x38ff8c);
+          this.rooftop.robotDoorLedMat.emissive.setHex(0x18e06c);
           this.spawnGorillaKey(this.gorillaX, this.gorillaZ);
           this.emitWorldEvent({ kind: 'gorilla_dead', dropX: this.gorillaX, dropZ: this.gorillaZ });
           this.callbacks.onTransientMessage('gorilla_defeated');
@@ -5765,6 +6138,22 @@ export class HospitalEngine {
       return;
     }
 
+    if (target.id === 'roof_robot_door') {
+      if (this.robotDoorUnlocked) return;
+      if (this.gorillaDead) {
+        this.robotDoorUnlocked = true;
+        this.collisions.setEnabled(this.rooftop.robotDoorColliderId, false);
+        this.audio.playKeyTurn();
+        this.audio.playDoorCreak(true);
+        this.emitWorldEvent({ kind: 'robot_door_unlock' });
+        this.callbacks.onTransientMessage('door_unlocked');
+        this.emitHud();
+      } else {
+        this.audio.playLockedRattle();
+      }
+      return;
+    }
+
     // All Doors (Free, Key, Hold, Keypad, Planks, Courtyard Exit!)
     const door = this.allDoors.get(target.id);
     if (!door) return;
@@ -5947,7 +6336,7 @@ export class HospitalEngine {
       return;
     }
 
-    if (e.code === 'KeyE' || e.key === 'ث') {
+    if (e.code === this.moveKeyBindings.interact || e.code === 'KeyE' || e.key === 'ث') {
       this.setInteractHeld(true);
       if (!e.repeat) this.triggerInteract();
       return;
@@ -5978,7 +6367,7 @@ export class HospitalEngine {
   private readonly handleKeyUp = (e: KeyboardEvent) => {
     this.keysHeld.delete(e.code);
     if (e.key) this.arabicKeysHeld.delete(e.key);
-    if (e.code === 'KeyE' || e.key === 'ث') this.setInteractHeld(false);
+    if (e.code === this.moveKeyBindings.interact || e.code === 'KeyE' || e.key === 'ث') this.setInteractHeld(false);
   };
 
   private readonly handleWindowBlur = () => {
@@ -5998,7 +6387,7 @@ export class HospitalEngine {
   private readonly handleMouseDown = (e: MouseEvent) => {
     if (this.mode !== 'playing' || this.paused) return;
     if (this.controlMode === 'keyboard') {
-      // Right Click = primary interaction on PC
+      // Right Click = primary interaction on PC (mouse movement controls camera only)
       if (e.button === 2) {
         e.preventDefault();
         this.setInteractHeld(true);
@@ -6007,9 +6396,6 @@ export class HospitalEngine {
       }
       if (document.pointerLockElement !== this.renderer.domElement) {
         this.renderer.domElement.requestPointerLock?.();
-      }
-      if (e.button === 0 && document.pointerLockElement === this.renderer.domElement) {
-        this.triggerStrike();
       }
       return;
     }
@@ -6085,10 +6471,14 @@ export class HospitalEngine {
     if (this.disposed) return;
 
     if (!this.isSoftwareGl) {
-      const minInterval = 1000 / this.targetFps - 2.0;
-      if (nowMs - this.lastRenderMs < minInterval) {
-        this.frameId = requestAnimationFrame(this.loop);
-        return;
+      // Uncapped loop for 144Hz/120Hz/90Hz smoothness; cap only when user explicitly selects <= 60 or Low-End mode
+      if (this.lowEndMode || this.targetFps <= 60) {
+        const effFps = this.lowEndMode ? Math.min(this.targetFps, 30) : this.targetFps;
+        const minInterval = 1000 / effFps - 2.0;
+        if (nowMs - this.lastRenderMs < minInterval) {
+          this.frameId = requestAnimationFrame(this.loop);
+          return;
+        }
       }
       this.lastRenderMs = nowMs;
     }
@@ -6119,20 +6509,30 @@ export class HospitalEngine {
     }
 
     if (!this.paused) {
-      this.elapsed += dt;
-      this.updateAtmosphereAndAnimations(dt);
+      // Guarantee 3: Cinematic 0.6x slow-motion time scale on fatal/climactic moments!
+      if (this.slowMoTimer > 0) {
+        this.slowMoTimer = Math.max(0, this.slowMoTimer - dt);
+        this.timeScale = THREE.MathUtils.damp(this.timeScale, 0.6, 12, dt);
+      } else {
+        this.timeScale = THREE.MathUtils.damp(this.timeScale, 1.0, 9, dt);
+      }
+      const scaledDt = dt * this.timeScale;
+      this.elapsed += scaledDt;
+      this.updateAtmosphereAndAnimations(scaledDt);
 
       if (this.mode === 'menu') {
         this.updateMenuCamera();
       } else if (this.mode === 'intro') {
-        this.updateIntroCamera();
+        this.updateIntroCamera(dt);
       } else if (this.mode === 'awakening') {
         this.updateAwakening(dt);
       } else if (this.mode === 'playing') {
-        this.updateGameplay(dt);
+        this.updateGameplay(scaledDt);
+        this.updatePhase1WorldSystems(scaledDt);
       }
 
-      this.updateFlashlight(dt);
+      this.camShake.apply(dt, this.camera);
+      this.updateFlashlight(scaledDt);
     }
 
     this.renderer.render(this.scene, this.camera);
@@ -6167,6 +6567,22 @@ export class HospitalEngine {
       const sway = Math.sin(this.elapsed * 0.72) * 0.05 + Math.sin(this.elapsed * 1.43) * 0.02;
       this.curtainLeft.rotation.x = 0.03 + sway;
       this.curtainRight.rotation.x = 0.025 - sway * 0.8;
+      // Room 404 exterior courtyard vista (swaying dark green grass, forest, glowing monster eyes & lightning!)
+      const lAlpha = this.visitorFlash ? 0.92 : Math.max(0, Math.sin(this.elapsed * 0.43) > 0.992 ? 0.72 : 0);
+      this.room404WindowUpdate?.(this.elapsed, lAlpha);
+    }
+
+    // Animate wind-swaying dark green grass in courtyard & clean breeze audio near windows
+    if (this.activeFloorIdx === COURTYARD_FLOOR_IDX || this.mode === 'intro') {
+      this.phase3.updateGrass(this.elapsed);
+    }
+    if (this.mode === 'playing') {
+      const winDist = this.activeFloorIdx === 0 ? Math.hypot(this.playerX - -3.2, this.playerZ - -0.1) : 99;
+      const outdoorWind = this.activeFloorIdx === COURTYARD_FLOOR_IDX || this.activeFloorIdx === ROOF_FLOOR_IDX ? 0.65 : 0;
+      const winProx = Math.max(outdoorWind, THREE.MathUtils.clamp(1 - winDist / 5.2, 0, 1) * 0.82);
+      this.audio.updateWindowWindAmbience(winProx);
+    } else {
+      this.audio.updateWindowWindAmbience(0);
     }
 
     // Animate all doors smoothly (skipping any door currently being manually peek-dragged)
@@ -6325,24 +6741,12 @@ export class HospitalEngine {
       if (c.lit && c.group.visible) {
         const fl = 0.88 + Math.sin(this.elapsed * 14 + c.x) * 0.14;
         c.flame.scale.set(fl, 0.9 + Math.sin(this.elapsed * 21) * 0.16, fl);
-        c.light.intensity = 3.2 * fl;
+        c.light.intensity = 4.2 * fl;
       }
     }
 
-    // 4. Blizzard Cold Meter (slows speed by 0.5x after 120s unless wearing winter suit or near fire/candle!)
-    if (this.mode === 'playing' && !this.isPlayerInRoom404()) {
-      const freezing =
-        this.weather.weatherType === 'snow' &&
-        !this.hasWinterSuit &&
-        !this.lighterOn &&
-        !nearLitCandle &&
-        (this.activeFloorIdx === COURTYARD_FLOOR_IDX || this.activeFloorIdx === ROOF_FLOOR_IDX);
-      if (freezing) {
-        this.coldLevel = Math.min(100, this.coldLevel + (100 / 120) * dt);
-      } else {
-        this.coldLevel = Math.max(0, this.coldLevel - dt * 4.5);
-      }
-    }
+    // Snow/blizzard slowdown permanently removed — keep coldLevel at 0!
+    this.coldLevel = 0;
 
     // 5. EMF Danger Detector proximity scan (0..5) + beeps
     if (this.mode === 'playing' && this.hasItemKind('emf_meter')) {
@@ -6658,115 +7062,206 @@ export class HospitalEngine {
     this.camera.lookAt(_lookTarget);
   }
 
-  private updateIntroCamera(): void {
-    // Silent Fast-Cut Cinematic Edit (7 crisp montage shots synced to 18s music, ZERO text!)
+  private updateIntroCamera(rawDt: number): void {
+    // Guarantee 4: Master DeltaTime Accumulator (exact 18.0s timeline, ZERO setTimeout!)
+    // Guarantee 3: 0.6x slow-mo during statue shatter (16.0 - 17.0s)!
+    const isStatueSlowMo = this.introElapsed >= 16.0 && this.introElapsed < 17.0;
+    const step = isStatueSlowMo ? rawDt * 0.6 : rawDt;
+    this.introElapsed += step;
+    this.timeScale = isStatueSlowMo ? 0.6 : 1.0;
+
     const t = this.introElapsed;
     const fog = this.scene.fog as THREE.FogExp2 | null;
-    if (t < 2.4) {
-      if (fog) { fog.color.setHex(0x0b1622); fog.density = 0.012; }
-      this.introBoostHemi.intensity = 1.15;
-      this.introBoostDir.intensity = 1.3;
-      const u = t / 2.4;
-      this.camera.position.set(THREE.MathUtils.lerp(-14, -4, u), 5.2, THREE.MathUtils.lerp(-40, -52, u));
-      _lookTarget.set(0, 7.2, -72.0);
-    } else if (t < 5.0) {
-      if (fog) { fog.color.setHex(0x060b0f); fog.density = 0.055; }
+    this.updateCulling();
+
+    // Smooth cross-fade pulses at shot boundaries (0, 3, 6, 9, 12, 16, 17, 18)
+    const cuts = [3.0, 6.0, 9.0, 12.0, 16.0, 17.0];
+    let cf = 0;
+    for (const c of cuts) {
+      const dist = Math.abs(t - c);
+      if (dist < 0.28) {
+        cf = Math.max(cf, 1 - dist / 0.28);
+      }
+    }
+    if (t >= 17.55) {
+      cf = Math.max(cf, THREE.MathUtils.clamp((t - 17.55) / 0.45, 0, 1));
+    }
+    this.introCrossFade = cf;
+
+    if (t < 3.0) {
+      // Shot 1 (0-3s): Exterior wide shot of the entire hospital under night & rain
+      if (fog) { fog.color.setHex(0x0b1622); fog.density = 0.011; }
+      this.introBoostHemi.intensity = 1.2;
+      this.introBoostDir.intensity = 1.35;
+      const u = t / 3.0;
+      this.camera.position.set(THREE.MathUtils.lerp(-18, 6, u), THREE.MathUtils.lerp(7.5, 5.4, u), THREE.MathUtils.lerp(-36, -48, u));
+      _lookTarget.set(0, 6.8, -68.0);
+      this.camera.lookAt(_lookTarget);
+    } else if (t < 6.0) {
+      // Shot 2 (3-6s): CatmullRomCurve3 gliding through exact center of hospital corridor + safe wall raycast offset
+      if (fog) { fog.color.setHex(0x060b0f); fog.density = 0.05; }
+      this.introBoostHemi.intensity = 0.78;
+      this.introBoostDir.intensity = 0.55;
+      const u = THREE.MathUtils.smoothstep(t, 3.0, 6.0);
+      evaluateSafeCameraOnCurve(
+        this.introCorridorCurve,
+        this.introCorridorLook,
+        u,
+        this.collisions,
+        this.camera.position,
+        _lookTarget,
+        { floorIdx: 0, wallRadius: 0.44, minY: 1.4 },
+      );
+      this.camera.lookAt(_lookTarget);
+    } else if (t < 9.0) {
+      // Shot 3 (6-9s): Clear distant showcase of monsters inside the hospital (NO clipping!)
+      if (fog) { fog.color.setHex(0x06090c); fog.density = 0.048; }
       this.introBoostHemi.intensity = 0.72;
       this.introBoostDir.intensity = 0.5;
-      const u = (t - 2.4) / 2.6;
-      this.camera.position.set(THREE.MathUtils.lerp(-1.5, 11.5, u), 1.56, 5.78);
-      _lookTarget.set(15.2, 1.45, 5.0);
-    } else if (t < 7.6) {
-      if (fog) { fog.color.setHex(0x05090d); fog.density = 0.06; }
-      this.introBoostHemi.intensity = 0.58;
-      this.introBoostDir.intensity = 0.38;
-      const u = (t - 5.0) / 2.6;
-      this.camera.position.set(THREE.MathUtils.lerp(1.2, -1.2, u), 1.45, THREE.MathUtils.lerp(2.2, -1.2, u));
-      _lookTarget.set(-2.2, 1.1, -2.4);
-    } else if (t < 10.2) {
-      if (fog) { fog.color.setHex(0x06080b); fog.density = 0.05; }
-      this.introBoostHemi.intensity = 0.55;
-      this.introBoostDir.intensity = 0.35;
-      const u = (t - 7.6) / 2.6;
-      this.camera.position.set(THREE.MathUtils.lerp(4.4, 2.2, u), 1.42, 6.2);
-      _lookTarget.set(3.1, 1.4, 4.18);
-    } else if (t < 12.8) {
-      // Basement P shadowy parking shot
-      if (fog) { fog.color.setHex(0x040507); fog.density = 0.068; }
-      this.introBoostHemi.intensity = 0.52;
-      this.introBoostDir.intensity = 0.35;
-      const u = (t - 10.2) / 2.6;
-      this.camera.position.set(THREE.MathUtils.lerp(12, -8, u), BASEMENT_Y + 1.85, 6.0);
-      _lookTarget.set(-14, BASEMENT_Y + 1.1, 4.5);
-    } else if (t < 15.4) {
-      // Courtyard night moon & rain shot (NO sun!)
-      if (fog) { fog.color.setHex(0x060c18); fog.density = 0.025; }
-      this.introBoostHemi.intensity = 0.85;
-      this.introBoostDir.intensity = 0.65;
-      const u = (t - 12.8) / 2.6;
-      this.camera.position.set(THREE.MathUtils.lerp(-34, -44, u), COURTYARD_Y + 2.2, 12.0);
-      _lookTarget.set(-54, COURTYARD_Y + 18, -32);
+      const u = (t - 6.0) / 3.0;
+      this.camera.position.set(THREE.MathUtils.lerp(2.0, 4.2, u), 1.56, 5.78);
+      clampCameraAwayFromWalls(this.camera.position, new THREE.Vector3(11.5, 1.5, 5.78), this.collisions, 0);
+      _lookTarget.set(11.5, 1.45, 5.78);
+      this.camera.lookAt(_lookTarget);
+    } else if (t < 12.0) {
+      // Shot 4 (9-12s): Basement B1 parking garage below
+      if (fog) { fog.color.setHex(0x040609); fog.density = 0.055; }
+      this.introBoostHemi.intensity = 0.65;
+      this.introBoostDir.intensity = 0.45;
+      const u = (t - 9.0) / 3.0;
+      this.camera.position.set(THREE.MathUtils.lerp(11.5, -7.0, u), BASEMENT_Y + 2.0, 6.2);
+      _lookTarget.set(-13.5, BASEMENT_Y + 1.15, 4.2);
+      this.camera.lookAt(_lookTarget);
+    } else if (t < 16.0) {
+      // Shot 5 (12-16s): Distant wide rooftop shot — 5 unified articulated characters fighting the Gorilla!
+      if (fog) { fog.color.setHex(0x08101c); fog.density = 0.022; }
+      this.introBoostHemi.intensity = 1.05;
+      this.introBoostDir.intensity = 0.9;
+      const u = (t - 12.0) / 4.0;
+      this.camera.position.set(THREE.MathUtils.lerp(13.5, 8.8, u), ROOF_Y + 4.4, THREE.MathUtils.lerp(8.2, 5.8, u));
+      _lookTarget.set(-4.2, ROOF_Y + 1.6, 0.2);
+      this.camera.lookAt(_lookTarget);
+      // Animate unified fighters & gorilla brawling safely at anchor positions
+      this.gorillaModel.group.visible = true;
+      this.gorillaModel.group.position.set(-5.8, ROOF_Y, 0.2);
+      this.gorillaModel.group.rotation.y = Math.PI / 2;
+      this.gorillaModel.leftArm.rotation.x = -0.8 + Math.sin(t * 7.5) * 0.7;
+      this.gorillaModel.rightArm.rotation.x = -0.8 - Math.sin(t * 7.5) * 0.7;
+      this.gorillaModel.jaw.rotation.x = 0.25 + Math.abs(Math.sin(t * 5)) * 0.22;
+      for (let i = 0; i < this.introFighters.length; i++) {
+        this.introFighters[i].update(rawDt, 14);
+      }
+    } else if (t < 17.0) {
+      // Shot 6 (16-17s): 0.6x slow-mo close shot on petrified Giant Zombie statue shattering & dropping rock chunks!
+      if (!this.introShatterPlayed) {
+        this.introShatterPlayed = true;
+        this.audio.playStatueShatterDramatic();
+        this.camShake.setMin(0.65);
+      }
+      if (fog) { fog.color.setHex(0x09131f); fog.density = 0.028; }
+      this.introBoostHemi.intensity = 1.1;
+      this.introBoostDir.intensity = 0.95;
+      const u = THREE.MathUtils.clamp((t - 16.0) / 1.0, 0, 1);
+      this.camera.position.set(-10.2, ROOF_Y + 2.15, 7.6);
+      _lookTarget.set(-14.5, ROOF_Y + 1.85, 7.2);
+      this.camera.lookAt(_lookTarget);
+      this.rooftop.statueGroup.visible = true;
+      this.rooftop.statueDebris.visible = false;
+      for (let i = 0; i < this.rooftop.statueRockChunks.length; i++) {
+        const ch = this.rooftop.statueRockChunks[i];
+        const bp = ch.userData.basePos as THREE.Vector3;
+        const dir = ch.userData.dir as THREE.Vector3;
+        const fall = u * u * 2.4;
+        ch.position.set(bp.x + dir.x * u * 1.4, Math.max(0.18, bp.y + dir.y * u * 0.8 - fall), bp.z + dir.z * u * 1.4);
+        ch.rotation.x += rawDt * 4.5;
+        ch.rotation.z += rawDt * 3.2;
+      }
     } else {
-      // Final fast push down corridor toward Room 404 before crisp blackout
-      if (fog) { fog.color.setHex(0x040709); fog.density = 0.07; }
-      this.introBoostHemi.intensity = 0.45;
-      this.introBoostDir.intensity = 0.32;
-      const u = (t - 15.4) / 2.6;
-      this.camera.position.set(THREE.MathUtils.lerp(8.5, 1.2, u), 1.54, 5.78);
-      _lookTarget.set(0.8, 1.38, 4.0);
+      // Shot 7 (17-18s): Living Giant Zombie emerges from the broken statue without fight + dramatic shock sting!
+      if (!this.introStingPlayed) {
+        this.introStingPlayed = true;
+        this.audio.playZombieBrutalKill();
+        this.camShake.setMin(0.5);
+      }
+      this.rooftop.statueGroup.visible = false;
+      this.rooftop.statueDebris.visible = true;
+      this.zombieModel.group.visible = true;
+      const u = THREE.MathUtils.clamp((t - 17.0) / 1.0, 0, 1);
+      this.zombieModel.group.position.set(-14.5 + u * 0.85, ROOF_Y, 7.2);
+      this.zombieModel.group.rotation.y = Math.PI / 2;
+      this.zombieModel.leftArm.rotation.x = -0.95;
+      this.zombieModel.rightArm.rotation.x = -0.95;
+      this.camera.position.set(THREE.MathUtils.lerp(-10.2, -11.4, u), ROOF_Y + 1.9, 7.45);
+      _lookTarget.set(-14.0, ROOF_Y + 1.95, 7.2);
+      this.camera.lookAt(_lookTarget);
     }
-    this.camera.lookAt(_lookTarget);
+
+    this.hudEmitTimer -= rawDt;
+    if (this.hudEmitTimer <= 0) {
+      this.hudEmitTimer = 0.04;
+      this.emitHud();
+    }
+
+    if (t >= 18.0) {
+      this.audio.stopIntroSequence();
+      this.timeScale = 1.0;
+      this.introCrossFade = 0;
+      this.beginAwakening();
+    }
   }
 
   private updateAwakening(dt: number): void {
+    // Exact 5.0-second cinematic awakening:
+    // 0-1s: Sudden nightmare wake + resuscitation gasp SFX (like rescued from drowning)
+    // 1-4s: Realistic slow fade from pure black opening eyelids
+    // 4-5s: Stand up from bed -> hide Skip button -> unlock controls seamlessly
     this.awakeningTime += dt;
     const t = this.awakeningTime;
     const sb = START_BEDS[(this.localSlot - 1) % START_BEDS.length];
     const bx = sb.x;
     const bz = sb.z;
 
-    if (!this.yawnPlayed && t >= 2.2) {
-      this.yawnPlayed = true;
-      this.audio.playYawnStretch();
+    if (!this.awakeningGaspPlayed && t >= 0.05) {
+      this.awakeningGaspPlayed = true;
+      this.audio.playResuscitationGasp();
+      this.camShake.setMin(0.42);
     }
 
-    let x = bx, y = 0.92, z = bz - 0.35;
-    let lookX = bx, lookY = 3.2, lookZ = bz + 0.45;
+    let x = bx;
+    let y = 0.94;
+    let z = bz - 0.35;
+    let lookX = bx;
+    let lookY = 2.9;
+    let lookZ = bz + 0.55;
     let roll = 0;
 
-    if (t < 3.4) {
-      y = 0.94 + Math.sin(t * 1.6) * 0.02;
-      lookX = bx + Math.sin(t * 0.65) * 0.3;
-      lookY = 3.3;
-      lookZ = bz + 0.65;
-      roll = 0.08 * Math.sin(t * 0.55);
-    } else if (t < 6.8) {
-      const u = (t - 3.4) / 3.4;
-      const pan = Math.sin(u * Math.PI * 2 - Math.PI * 0.5);
-      const settle = THREE.MathUtils.smoothstep(u, 0, 0.3);
-      y = THREE.MathUtils.lerp(0.94, 1.15, settle);
-      lookX = bx + pan * 2.4;
-      lookY = THREE.MathUtils.lerp(3.2, 1.48, settle);
-      lookZ = bz + 0.8 + Math.abs(pan) * 0.6;
-      roll = -pan * 0.06;
-    } else if (t < 9.8) {
-      const u = THREE.MathUtils.smoothstep(t, 6.8, 9.8);
-      x = THREE.MathUtils.lerp(bx, sb.standX * 0.85, u);
-      y = THREE.MathUtils.lerp(1.15, 1.38, u) + Math.sin(u * Math.PI) * 0.05;
-      z = THREE.MathUtils.lerp(bz - 0.2, sb.standZ, u);
-      lookX = THREE.MathUtils.lerp(bx, 0.6, u);
-      lookY = THREE.MathUtils.lerp(1.42, 1.24, u);
-      lookZ = THREE.MathUtils.lerp(bz + 1.0, 3.6, u);
-      roll = Math.sin(u * Math.PI) * 0.035;
+    if (t < 1.0) {
+      // Sudden nightmare shock jolt
+      const j = 1 - t;
+      y = 0.94 + Math.sin(t * 22) * 0.03 * j;
+      lookY = THREE.MathUtils.lerp(3.1, 2.2, t);
+      roll = Math.sin(t * 18) * 0.08 * j;
+      this.blackoutAlpha = 0.92 - t * 0.14;
+    } else if (t < 4.0) {
+      // Slow realistic opening from dark while breathing heavily
+      const u = THREE.MathUtils.smoothstep(t, 1.0, 4.0);
+      this.blackoutAlpha = THREE.MathUtils.lerp(0.78, 0.0, u);
+      y = THREE.MathUtils.lerp(0.95, 1.18, u);
+      lookX = bx + Math.sin((t - 1.0) * 1.4) * 0.65;
+      lookY = THREE.MathUtils.lerp(2.5, 1.42, u);
+      lookZ = bz + 0.8 + u * 0.8;
+      roll = Math.sin((t - 1.0) * 1.8) * 0.03 * (1 - u);
     } else {
-      const u = THREE.MathUtils.smoothstep(t, 9.8, this.awakeningDuration);
-      x = THREE.MathUtils.lerp(sb.standX * 0.85, sb.standX, u);
-      y = THREE.MathUtils.lerp(1.38, STAND_EYE_HEIGHT, u);
-      z = sb.standZ;
-      lookX = THREE.MathUtils.lerp(0.6, 0.8, u);
-      lookY = THREE.MathUtils.lerp(1.24, 1.46, u);
-      lookZ = THREE.MathUtils.lerp(3.6, 4.0, u);
-      roll = THREE.MathUtils.lerp(0.02, 0, u);
+      // Second 5: Rise smoothly from bed and stand!
+      this.blackoutAlpha = 0;
+      const u = THREE.MathUtils.smoothstep(t, 4.0, 5.0);
+      x = THREE.MathUtils.lerp(bx, sb.standX, u);
+      y = THREE.MathUtils.lerp(1.18, STAND_EYE_HEIGHT, u);
+      z = THREE.MathUtils.lerp(bz - 0.25, sb.standZ, u);
+      lookX = THREE.MathUtils.lerp(bx, 0.8, u);
+      lookY = THREE.MathUtils.lerp(1.38, 1.48, u);
+      lookZ = THREE.MathUtils.lerp(bz + 1.2, 4.0, u);
+      roll = 0;
     }
 
     this.camera.position.set(x, y, z);
@@ -6795,19 +7290,13 @@ export class HospitalEngine {
     }
     if (this.mode !== 'awakening') return { open: 1, blur: 0 };
     const t = this.awakeningTime;
-    if (t < 0.8) return { open: 0.02, blur: 6.5 };
-    if (t < 2.2) {
-      const u = (t - 0.8) / 1.4;
-      return { open: THREE.MathUtils.lerp(0.02, 0.36, u), blur: THREE.MathUtils.lerp(6.5, 4.5, u) };
+    if (t < 1.0) return { open: 0.04, blur: 5.5 };
+    if (t < 4.0) {
+      const u = THREE.MathUtils.smoothstep(t, 1.0, 4.0);
+      return { open: THREE.MathUtils.lerp(0.04, 0.94, u), blur: THREE.MathUtils.lerp(5.5, 0.5, u) };
     }
-    if (t < 2.9) return { open: 0.06, blur: 5.0 };
-    if (t < 4.6) {
-      const u = (t - 2.9) / 1.7;
-      return { open: THREE.MathUtils.lerp(0.06, 0.82, u), blur: THREE.MathUtils.lerp(5.0, 2.0, u) };
-    }
-    if (t < 5.2) return { open: 0.32, blur: 1.6 };
-    const u = THREE.MathUtils.smoothstep(t, 5.2, 6.8);
-    return { open: THREE.MathUtils.lerp(0.32, 1.0, u), blur: THREE.MathUtils.lerp(1.6, 0, u) };
+    const u = THREE.MathUtils.smoothstep(t, 4.0, 5.0);
+    return { open: THREE.MathUtils.lerp(0.94, 1.0, u), blur: THREE.MathUtils.lerp(0.5, 0, u) };
   }
 
   /**
@@ -6939,17 +7428,19 @@ export class HospitalEngine {
     // 0. Poll Gamepad API when controlMode === 'gamepad'
     const gp = this.pollGamepad(dt);
 
-    // 1. Movement (locked cleanly if hiding, stuck inside Bear Trap, or Downed waiting for revive!)
+    // 1. Movement (locked cleanly in interactive/cinematic scenes: hiding, trap, downed, zombie execution, gorilla grab/throw!)
     let inputLen = 0;
     this.lastMoveForward = 0;
-    if (!this.isHiding && !this.trappedInId && !this.downed) {
+    const lockedByCutscene =
+      this.zombieKillCutscene > 0 || this.gorillaGrabbingPlayer || this.gorillaThrowActive || this.gorillaRecoverTimer > 0;
+    if (!this.isHiding && !this.trappedInId && !this.downed && !lockedByCutscene) {
       let moveForward = this.joystickY + gp.moveY;
       let moveRight = this.joystickX + gp.moveX;
-      // Support WASD + Arrow keys + Arabic keyboard characters (ص/ش/س/ي)
-      if (this.keysHeld.has('KeyW') || this.keysHeld.has('ArrowUp') || this.arabicKeysHeld.has('ص')) moveForward += 1;
-      if (this.keysHeld.has('KeyS') || this.keysHeld.has('ArrowDown') || this.arabicKeysHeld.has('س')) moveForward -= 1;
-      if (this.keysHeld.has('KeyD') || this.keysHeld.has('ArrowRight') || this.arabicKeysHeld.has('ي')) moveRight += 1;
-      if (this.keysHeld.has('KeyA') || this.keysHeld.has('ArrowLeft') || this.arabicKeysHeld.has('ش')) moveRight -= 1;
+      // Support customizable PC movement keys + WASD + Arrow keys + Arabic keyboard chars (ص/ش/س/ي)
+      if (this.keysHeld.has(this.moveKeyBindings.forward) || this.keysHeld.has('ArrowUp') || this.arabicKeysHeld.has('ص')) moveForward += 1;
+      if (this.keysHeld.has(this.moveKeyBindings.backward) || this.keysHeld.has('ArrowDown') || this.arabicKeysHeld.has('س')) moveForward -= 1;
+      if (this.keysHeld.has(this.moveKeyBindings.right) || this.keysHeld.has('ArrowRight') || this.arabicKeysHeld.has('ي')) moveRight += 1;
+      if (this.keysHeld.has(this.moveKeyBindings.left) || this.keysHeld.has('ArrowLeft') || this.arabicKeysHeld.has('ش')) moveRight -= 1;
       this.lastMoveForward = moveForward;
 
       inputLen = Math.hypot(moveForward, moveRight);
@@ -7000,7 +7491,6 @@ export class HospitalEngine {
       // Pushing a gurney with a friend is slightly slower than free sprint; massive Recall Device = 1/3 speed!
       if (this.pushingGurneyId) speed = this.sprinting ? 3.55 : 2.35;
       if (this.carryingTeammateId) speed *= 0.72;
-      if (this.coldLevel >= 99) speed *= 0.5;
       if (this.hasRecallDevice) speed = 2.65 / 3;
       if (this.ridingGurneyId) speed = 0;
 
@@ -7019,11 +7509,85 @@ export class HospitalEngine {
       this.playerX = _resolveOut.x;
       this.playerZ = _resolveOut.z;
 
+      // Decay crimson shove screen flash smoothly
+      if (this.shoveFlashAlpha > 0) {
+        this.shoveFlashAlpha = Math.max(0, this.shoveFlashAlpha - dt * 1.45);
+      }
+
+      // Smooth horizontal XZ knockback velocity (NEVER pushes player upward!)
+      if (Math.abs(this.shoveVelX) > 0.02 || Math.abs(this.shoveVelZ) > 0.02) {
+        this.collisions.resolveCircle(
+          this.playerX + this.shoveVelX * dt,
+          this.playerZ + this.shoveVelZ * dt,
+          PLAYER_RADIUS,
+          _resolveOut,
+          this.activeFloorIdx,
+        );
+        this.playerX = _resolveOut.x;
+        this.playerZ = _resolveOut.z;
+        const dampFactor = Math.exp(-9.5 * dt);
+        this.shoveVelX *= dampFactor;
+        this.shoveVelZ *= dampFactor;
+      } else {
+        this.shoveVelX = 0;
+        this.shoveVelZ = 0;
+      }
+
+      // Out-of-bounds building/rooftop freefall -> first-person fall -> 1.0s fade-to-black -> bed awakening
+      if (!this.fallingOffBuilding && this.activeFloorIdx === ROOF_FLOOR_IDX) {
+        if (this.playerX < -18.2 || this.playerX > 17.5 || this.playerZ < -9.3 || this.playerZ > 11.3) {
+          this.fallingOffBuilding = true;
+          this.fallVelY = -1.5;
+          this.fallBlackoutTimer = 0;
+        }
+      }
+      if (this.fallingOffBuilding) {
+        this.fallVelY -= 16.5 * dt;
+        this.playerFootY += this.fallVelY * dt;
+        this.targetPitch = THREE.MathUtils.damp(this.targetPitch, -1.18, 6, dt);
+        if (this.playerFootY <= COURTYARD_Y) {
+          this.playerFootY = COURTYARD_Y;
+          this.fallBlackoutTimer += dt;
+          this.blackoutAlpha = Math.min(1, this.fallBlackoutTimer / 1.0);
+          if (this.fallBlackoutTimer >= 1.0) {
+            const bed = START_BEDS[(this.localSlot - 1) % START_BEDS.length] || START_BEDS[0];
+            this.fallingOffBuilding = false;
+            this.fallVelY = 0;
+            this.fallBlackoutTimer = 0;
+            this.blackoutAlpha = 0;
+            this.activeFloorIdx = 0;
+            this.playerX = bed.standX;
+            this.playerZ = bed.standZ;
+            this.playerFootY = 0;
+            this.yaw = bed.yaw;
+            this.targetYaw = bed.yaw;
+            this.pitch = 0;
+            this.targetPitch = 0;
+            this.updateCulling();
+            this.emitHud();
+          }
+        }
+      }
+
       if (this.pushingGurneyId) {
         const gr = this.builtWorld.gurneys.find((x: GurneyRecord) => x.id === this.pushingGurneyId);
         if (gr && gr.floorIdx === this.activeFloorIdx) {
-          gr.x = this.playerX + _forward.x * 1.15;
-          gr.z = this.playerZ + _forward.z * 1.15;
+          // Strict Swept AABB 4-substep collision check so gurney/table NEVER penetrates walls or doors
+          const targetGx = this.playerX + _forward.x * 1.18;
+          const targetGz = this.playerZ + _forward.z * 1.18;
+          let gx = gr.x;
+          let gz = gr.z;
+          const subSteps = 4;
+          const dgx = (targetGx - gx) / subSteps;
+          const dgz = (targetGz - gz) / subSteps;
+          const gurneyRadius = 0.62;
+          for (let s = 0; s < subSteps; s++) {
+            this.collisions.resolveCircle(gx + dgx, gz + dgz, gurneyRadius, _resolveOut, this.activeFloorIdx);
+            gx = _resolveOut.x;
+            gz = _resolveOut.z;
+          }
+          gr.x = gx;
+          gr.z = gz;
           gr.rotY = this.yaw;
           gr.group.position.set(gr.x, 0, gr.z);
           gr.group.rotation.y = gr.rotY;
@@ -7286,7 +7850,7 @@ export class HospitalEngine {
         THREE.MathUtils.lerp(0.25, 0.06, this.watchRaise),
         THREE.MathUtils.lerp(-0.2, 0.02, this.watchRaise),
       );
-      this.wristwatch.updateCountdown(Math.max(0, ZOMBIE_TIMER_SECONDS - this.playSeconds));
+      this.wristwatch.updateCountdown(ZOMBIE_TIMER_SECONDS - this.playSeconds);
       if (this.watchHeld) {
         this.watchTickAccum += dt;
         if (this.watchTickAccum >= 1.0) {
@@ -7785,13 +8349,24 @@ export class HospitalEngine {
   private activateStatueZombie(fromRemote = false): void {
     if (this.zombieActive) return;
     this.zombieActive = true;
+    this.zombieRestMode = false;
+    this.zombieCycleTimer = this.zombiePatrolDuration;
     this.rooftop.statueGroup.visible = false;
     this.rooftop.statueDebris.visible = true;
-    this.zombieX = -14.5;
-    this.zombieZ = 7.2;
-    this.zombieFloorIdx = ROOF_FLOOR_IDX;
-    this.zombieModel.group.position.set(this.zombieX, ROOF_Y, this.zombieZ);
-    this.zombieModel.group.visible = true;
+    const floorCounts = [0, 0, 0, 0];
+    if (this.activeFloorIdx >= 0 && this.activeFloorIdx <= 3) floorCounts[this.activeFloorIdx] += 1;
+    this.remoteAvatars.forEach((av) => {
+      if (av.currentFloorIdx >= 0 && av.currentFloorIdx <= 3) floorCounts[av.currentFloorIdx] += 1;
+    });
+    let bestF = 0;
+    for (let f = 1; f < 4; f++) if (floorCounts[f] > floorCounts[bestF]) bestF = f;
+    this.zombieFloorIdx = bestF;
+    this.zombieX = -16.5;
+    this.zombieZ = 5.78;
+    this.zombieTargetX = 14.5;
+    this.zombieTargetZ = 5.78;
+    this.zombieModel.group.position.set(this.zombieX, -bestF * 4.0, this.zombieZ);
+    this.zombieModel.group.visible = this.activeFloorIdx === bestF;
     this.audio.playStatueShatter();
     this.audio.startZombieTensionOST();
     this.screenShake = Math.max(this.screenShake, 0.35);
@@ -7816,18 +8391,121 @@ export class HospitalEngine {
       this.roofDoorPushProgress = Math.max(0, this.roofDoorPushProgress - dt * 0.025);
     }
 
-    // 1. Rooftop Black Gorilla Boss AI (STRICTLY confined to Rooftop!)
+    // 1. Rooftop Black Gorilla Boss AI (15 hits, grab/throw 1/3 HP, ally rescue, 25% purple phase & one-time legendary throw!)
+    const targetRobotDoorA = this.robotDoorUnlocked ? 1.55 : 0;
+    this.robotDoorAngle = THREE.MathUtils.damp(this.robotDoorAngle, targetRobotDoorA, 6, dt);
+    this.rooftop.robotDoorPivot.rotation.y = this.robotDoorAngle;
+    this.breakableRoofWall?.update(dt);
+
+    // Handle active Gorilla Throw trajectory (normal 5-6m throw OR legendary purple anime-wall smash!)
+    if (this.gorillaThrowActive) {
+      this.gorillaThrowElapsed += dt;
+      const dur = this.gorillaThrowLegendary ? 1.55 : 0.72;
+      const u = THREE.MathUtils.clamp(this.gorillaThrowElapsed / dur, 0, 1);
+      const dist = this.gorillaThrowLegendary ? 14.5 : 5.6;
+      const arcH = this.gorillaThrowLegendary ? 2.1 : 1.15;
+      const tx = THREE.MathUtils.clamp(this.gorillaThrowStart.x + this.gorillaThrowDir.x * dist * u, -17.0, 15.6);
+      const tz = THREE.MathUtils.clamp(this.gorillaThrowStart.z + this.gorillaThrowDir.z * dist * u, -8.2, 10.2);
+      const ty = ROOF_Y + Math.sin(u * Math.PI) * arcH;
+      this.playerX = tx;
+      this.playerZ = tz;
+      this.camera.position.set(tx, ty + 1.15, tz);
+      this.camera.lookAt(this.gorillaX, ROOF_Y + 1.6, this.gorillaZ);
+      this.camera.rotation.z += Math.sin(u * Math.PI * 3) * (this.gorillaThrowLegendary ? 0.35 : 0.18);
+
+      if (this.gorillaThrowLegendary && u >= 0.62 && !this.breakableRoofWall.isBroken) {
+        const wc = this.breakableRoofWall.getCenter();
+        this.breakableRoofWall.shatter(wc.x, wc.z, this.gorillaThrowDir.x, this.gorillaThrowDir.z);
+        this.persistentBlood.spawnSplatter(tx, ROOF_Y, tz, ROOF_FLOOR_IDX, 14, true);
+        this.combatFX?.spawnImpact(wc.x, ROOF_Y, wc.z, 'legendary');
+        this.audio.playAnimeWallSmash();
+        this.audio.playGroundImpactThud(true);
+        this.audio.playPlayerPainGrunt(true);
+        this.camShake.setMin(0.95);
+        this.emitWorldEvent({
+          kind: 'gorilla_legendary_throw',
+          impactX: wc.x,
+          impactZ: wc.z,
+          dirX: this.gorillaThrowDir.x,
+          dirZ: this.gorillaThrowDir.z,
+        });
+      }
+
+      if (u >= 1.0) {
+        this.gorillaThrowActive = false;
+        if (this.gorillaThrowLegendary) {
+          this.gorillaThrowLegendary = false;
+          this.combatFX?.spawnImpact(tx, ROOF_Y, tz, 'legendary');
+          this.persistentBlood.spawnSplatter(tx, ROOF_Y, tz, ROOF_FLOOR_IDX, 12, true);
+          this.audio.playGroundImpactThud(true);
+          this.blackoutAlpha = 1;
+          this.triggerCaught('gorilla');
+        } else {
+          // Normal throw: 1/3 HP (or 50% in purple rage) + light blood + ground crack decal + pain/thud SFX!
+          const dmg = this.gorillaPurplePhase ? 50 : 34;
+          this.health = Math.max(0, this.health - dmg);
+          this.gorillaRecoverTimer = 2.0;
+          this.knockdownAlpha = 0.72;
+          this.camShake.setMin(0.65);
+          this.combatFX?.spawnImpact(tx, ROOF_Y, tz, 'normal');
+          this.persistentBlood.spawnSplatter(tx, ROOF_Y, tz, ROOF_FLOOR_IDX, 4, true);
+          this.audio.playGroundImpactThud(false);
+          this.audio.playPlayerPainGrunt(this.gorillaPurplePhase);
+          if (this.health <= 0) this.triggerCaught('gorilla');
+        }
+      }
+      return;
+    }
+
+    if (this.gorillaRecoverTimer > 0) {
+      this.gorillaRecoverTimer = Math.max(0, this.gorillaRecoverTimer - dt);
+      const u = 1 - this.gorillaRecoverTimer / 2.0;
+      this.eyeOffsetY = THREE.MathUtils.lerp(0.55, STAND_EYE_HEIGHT, u);
+      this.camera.rotation.z += Math.sin(u * Math.PI) * 0.14;
+    }
+
     if (!this.gorillaDead) {
       if (this.gorillaFlashTimer > 0) {
         this.gorillaFlashTimer -= dt;
-        this.gorillaModel.furMat.emissive.setHex(0x8a1010);
-        this.gorillaModel.furMat.emissiveIntensity = this.gorillaFlashTimer > 0 ? 1.5 : 0;
+        this.gorillaModel.furMat.emissive.setHex(this.gorillaPurplePhase ? 0x6212a8 : 0x8a1010);
+        this.gorillaModel.furMat.emissiveIntensity = this.gorillaFlashTimer > 0 ? 1.6 : 0;
       } else {
-        this.gorillaModel.furMat.emissiveIntensity = 0;
+        this.gorillaModel.furMat.emissiveIntensity = this.gorillaPurplePhase ? 0.25 : 0;
       }
       if (this.gorillaAttackCooldown > 0) this.gorillaAttackCooldown -= dt;
 
-      if (this.activeFloorIdx === ROOF_FLOOR_IDX && this.roofDoorOpened) {
+      if (this.gorillaGrabbingPlayer) {
+        this.gorillaGrabTimer += dt;
+        // Exact anchor hold in front of Gorilla chest (zero clipping!)
+        const holdDist = 1.25;
+        this.playerX = this.gorillaX + Math.sin(this.gorillaYaw) * holdDist;
+        this.playerZ = this.gorillaZ + Math.cos(this.gorillaYaw) * holdDist;
+        this.camera.position.set(this.playerX, ROOF_Y + 1.85, this.playerZ);
+        this.camera.lookAt(this.gorillaX, ROOF_Y + 2.25, this.gorillaZ);
+        this.camShake.setMin(0.32);
+
+        if (this.gorillaGrabTimer >= 1.15) {
+          this.gorillaGrabbingPlayer = false;
+          this.gorillaGrabTimer = 0;
+          this.gorillaThrowActive = true;
+          this.gorillaThrowElapsed = 0;
+          this.gorillaThrowStart.set(this.playerX, ROOF_Y, this.playerZ);
+          // Legendary purple throw ONCE at 25% HP!
+          if (this.gorillaPurplePhase && !this.gorillaLegendaryUsed) {
+            this.gorillaLegendaryUsed = true;
+            this.gorillaThrowLegendary = true;
+            this.slowMoTimer = 1.5;
+            const wc = this.breakableRoofWall.getCenter();
+            this.gorillaThrowDir.set(wc.x - this.playerX, 0, wc.z - this.playerZ).normalize();
+            this.audio.playGorillaRoarPurple();
+          } else {
+            this.gorillaThrowLegendary = false;
+            this.gorillaThrowDir.set(Math.sin(this.gorillaYaw), 0, Math.cos(this.gorillaYaw)).normalize();
+          }
+          this.audio.playGorillaSlam();
+          this.audio.playPlayerPainGrunt(this.gorillaThrowLegendary);
+        }
+      } else if (this.activeFloorIdx === ROOF_FLOOR_IDX && this.roofDoorOpened) {
         if (!this.gorillaRoared) {
           this.gorillaRoared = true;
           this.audio.playGorillaRoar();
@@ -7836,8 +8514,8 @@ export class HospitalEngine {
         const dx = this.playerX - this.gorillaX;
         const dz = this.playerZ - this.gorillaZ;
         const dist = Math.hypot(dx, dz);
-        const speed = dist < 8.5 ? 2.55 : 1.75;
-        if (dist > 1.4) {
+        const speed = this.gorillaPurplePhase ? 2.95 : dist < 8.5 ? 2.55 : 1.75;
+        if (dist > 1.45) {
           this.gorillaX = THREE.MathUtils.clamp(this.gorillaX + (dx / dist) * speed * dt, -16.8, 15.2);
           this.gorillaZ = THREE.MathUtils.clamp(this.gorillaZ + (dz / dist) * speed * dt, -7.8, 9.8);
           this.gorillaYaw = Math.atan2(dx, dz);
@@ -7851,12 +8529,12 @@ export class HospitalEngine {
         this.gorillaModel.group.position.set(this.gorillaX, ROOF_Y, this.gorillaZ);
         this.gorillaModel.group.rotation.y = this.gorillaYaw;
 
-        if (dist < 1.85 && this.gorillaAttackCooldown <= 0 && !this.downed) {
-          this.gorillaAttackCooldown = 1.65;
+        if (dist < 1.9 && this.gorillaAttackCooldown <= 0 && !this.downed && this.gorillaRecoverTimer <= 0) {
+          this.gorillaAttackCooldown = 2.6;
+          this.gorillaGrabbingPlayer = true;
+          this.gorillaGrabTimer = 0;
           this.audio.playGorillaSlam();
-          this.screenShake = Math.max(this.screenShake, 0.32);
-          this.health = Math.max(0, this.health - 42);
-          if (this.health <= 0) this.triggerCaught('gorilla');
+          this.camShake.setMin(0.42);
         }
       }
     } else {
@@ -7865,96 +8543,177 @@ export class HospitalEngine {
       this.gorillaModel.group.position.y = THREE.MathUtils.damp(this.gorillaModel.group.position.y, ROOF_Y + 0.38, 3.5, dt);
     }
 
-    // 2. 45-Minute Statue Timer -> Realistic Zombie Awakening!
+    // 2. 45-Minute Statue Timer -> Giant Zombie (3m Patrol / 5m Rest in Locked Room 409, Corridor Only, 7s Execution!)
     if (!this.zombieActive && this.playSeconds >= ZOMBIE_TIMER_SECONDS) {
       this.activateStatueZombie(false);
     }
+
+    // Exact 7-Second Anchored Execution Cutscene (Guarantee 2: Lock controls & fixed anchor points!)
     if (this.zombieKillCutscene > 0) {
       this.zombieKillCutscene -= dt;
-      this.zombieKillAlpha = Math.min(1, this.zombieKillAlpha + dt * 2.5);
-      this.screenShake = Math.max(this.screenShake, 0.28);
+      this.zombieKillElapsed += dt;
+      const e = this.zombieKillElapsed;
+      const zy = this.zombieFloorIdx === ROOF_FLOOR_IDX ? ROOF_Y : -this.zombieFloorIdx * 4.0;
+      const ax = this.zombieKillAnchorX;
+      const az = this.zombieKillAnchorZ;
+      this.zombieModel.group.visible = true;
+      this.zombieModel.group.position.set(ax, zy, az);
+      this.zombieModel.group.rotation.y = this.zombieYaw;
+
+      const fx = Math.sin(this.zombieYaw);
+      const fz = Math.cos(this.zombieYaw);
+      if (e < 2.0) {
+        // 0-2s: Grab & pin player
+        this.camera.position.set(ax + fx * 0.95, zy + 1.55, az + fz * 0.95);
+        this.camera.lookAt(ax, zy + 1.85, az);
+        this.camShake.setMin(0.35);
+      } else if (e < 4.0) {
+        // 2-4s: Lift player into air to Zombie head level
+        const u = (e - 2.0) / 2.0;
+        this.zombieModel.leftArm.rotation.x = -1.65;
+        this.zombieModel.rightArm.rotation.x = -1.65;
+        this.camera.position.set(ax + fx * 0.9, zy + THREE.MathUtils.lerp(1.55, 2.25, u), az + fz * 0.9);
+        this.camera.lookAt(ax, zy + 2.2, az);
+      } else if (e < 5.0) {
+        // 4-5s: External close-up pulling player slowly toward Zombie mouth
+        const u = (e - 4.0) / 1.0;
+        const dist = THREE.MathUtils.lerp(1.55, 0.72, u);
+        this.camera.position.set(ax + fx * dist + fz * 0.65, zy + 2.24, az + fz * dist - fx * 0.65);
+        this.camera.lookAt(ax, zy + 2.18, az);
+      } else if (e < 6.0) {
+        // 5-6s: Bite & swallow head with loud crunch & heavy blood splatter!
+        if (!this.zombieKillCrunchPlayed) {
+          this.zombieKillCrunchPlayed = true;
+          this.audio.playZombieCrunch();
+          this.audio.playPlayerPainGrunt(true);
+          this.audio.playGroundImpactThud(false);
+          this.persistentBlood.spawnSplatter(ax, zy, az, this.zombieFloorIdx, 12, true);
+          this.combatFX?.spawnImpact(ax, zy, az, 'normal');
+          this.emitWorldEvent({ kind: 'blood_splat', x: ax, y: zy, z: az, floorIdx: this.zombieFloorIdx });
+        }
+        this.zombieKillAlpha = Math.min(0.88, this.zombieKillAlpha + dt * 2.2);
+        this.camShake.setMin(0.85);
+      } else {
+        // 6-7s: Fade to pure black & respawn awakening
+        this.zombieKillAlpha = Math.min(1, this.zombieKillAlpha + dt * 1.8);
+        this.blackoutAlpha = Math.min(1, (e - 6.0) / 0.9);
+      }
+
       if (this.zombieKillCutscene <= 0) {
         this.zombieKillAlpha = 0;
+        this.zombieKillElapsed = 0;
+        this.zombieKillCrunchPlayed = false;
         this.triggerCaught('zombie');
       }
       return;
     }
+
     if (this.zombieActive) {
-      const sameFloor = this.zombieFloorIdx === this.activeFloorIdx;
-      const toPx = this.playerX - this.zombieX;
-      const toPz = this.playerZ - this.zombieZ;
-      const zDist = Math.hypot(toPx, toPz);
-      const fwdX = Math.sin(this.zombieYaw);
-      const fwdZ = Math.cos(this.zombieYaw);
-      const dot = zDist > 0.01 ? (toPx * fwdX + toPz * fwdZ) / zDist : 1;
-      const playerSafe = this.isPlayerInRoom404() && !this.door404Ref.open;
-      const canSee =
-        !playerSafe &&
-        sameFloor &&
-        zDist < (this.flashlightOn ? 18 : 11) &&
-        (dot > 0.28 || zDist < 2.2) &&
-        (!this.isHiding || this.hideSawWarning) &&
-        Math.abs(toPz) < 5.5;
-
-      let tx = this.zombieTargetX;
-      let tz = this.zombieTargetZ;
-      let speed = 1.65;
-      if (this.zombieBlindedTimer > 0) {
-        speed = 0;
-      } else if (canSee) {
-        tx = this.playerX;
-        tz = this.playerZ;
-        this.zombieTargetFloor = this.activeFloorIdx;
-        speed = this.sprinting ? 4.05 : 2.8; // matches player speed!
-      } else if (this.zombieFloorIdx !== this.zombieTargetFloor) {
-        tx = 16.8;
-        tz = 5.78;
-        if (Math.hypot(this.zombieX - tx, this.zombieZ - tz) < 1.2) {
-          this.zombieFloorIdx += this.zombieFloorIdx < this.zombieTargetFloor ? 1 : -1;
-          if (this.zombieFloorIdx > 4 && this.zombieFloorIdx !== ROOF_FLOOR_IDX) this.zombieFloorIdx = 0;
+      // 3-min patrol / 5-min rest cycle
+      this.zombieCycleTimer -= dt;
+      if (this.zombieCycleTimer <= 0) {
+        this.zombieRestMode = !this.zombieRestMode;
+        this.zombieCycleTimer = this.zombieRestMode ? this.zombieRestDuration : this.zombiePatrolDuration;
+        if (this.zombieRestMode) {
+          // Teleport/retreat to locked private rest Room 409 on Floor 4
+          this.zombieFloorIdx = 0;
+          this.zombieX = -19.75;
+          this.zombieZ = 2.0;
+          this.zombieModel.group.visible = false;
+        } else {
+          // Resume patrol in most populated floor corridor!
+          const floorCounts = [0, 0, 0, 0];
+          if (this.activeFloorIdx >= 0 && this.activeFloorIdx <= 3) floorCounts[this.activeFloorIdx] += 1;
+          this.remoteAvatars.forEach((av) => {
+            if (av.currentFloorIdx >= 0 && av.currentFloorIdx <= 3) floorCounts[av.currentFloorIdx] += 1;
+          });
+          let bestF = 0;
+          for (let f = 1; f < 4; f++) if (floorCounts[f] > floorCounts[bestF]) bestF = f;
+          this.zombieFloorIdx = bestF;
+          this.zombieX = -16.5;
+          this.zombieZ = 5.78;
         }
-      } else if (Math.hypot(this.zombieX - tx, this.zombieZ - tz) < 1.0) {
-        this.zombieTargetFloor = Math.floor(Math.random() * 5);
-        this.zombieTargetX = -15 + Math.random() * 30;
-        this.zombieTargetZ = 5.78;
+        this.emitWorldEvent({
+          kind: 'zombie_phase',
+          active: this.zombieActive,
+          resting: this.zombieRestMode,
+          restLeft: this.zombieCycleTimer,
+        });
       }
 
-      const zdx = tx - this.zombieX;
-      const zdz = tz - this.zombieZ;
-      const zLen = Math.hypot(zdx, zdz);
-      if (zLen > 0.3) {
-        this.zombieX += (zdx / zLen) * speed * dt;
-        this.zombieZ += (zdz / zLen) * speed * dt;
-        this.zombieYaw = Math.atan2(zdx, zdz);
-        this.zombiePhase += speed * 3.1 * dt;
-        this.zombieModel.leftLeg.rotation.x = Math.sin(this.zombiePhase) * 0.52;
-        this.zombieModel.rightLeg.rotation.x = -Math.sin(this.zombiePhase) * 0.52;
-        this.zombieModel.leftArm.rotation.x = -1.1 + Math.sin(this.zombiePhase) * 0.25;
-        this.zombieModel.rightArm.rotation.x = -1.25 - Math.sin(this.zombiePhase) * 0.32;
-        this.zombieStepTimer -= dt;
-        if (this.zombieStepTimer <= 0) {
-          this.zombieStepTimer = canSee ? 0.36 : 0.68;
-          const factor = sameFloor ? THREE.MathUtils.clamp(1 - zDist / 26, 0, 1) : 0.12;
-          if (factor > 0.05) this.audio.playZombieFootstep(factor);
-          const zyPrint = this.zombieFloorIdx === ROOF_FLOOR_IDX ? ROOF_Y : -this.zombieFloorIdx * 4.0;
-          this.footprints.addPrint(this.zombieX, zyPrint, this.zombieZ, this.zombieYaw, 'creature', true);
-        }
-      }
-      const zy = this.zombieFloorIdx === ROOF_FLOOR_IDX ? ROOF_Y : -this.zombieFloorIdx * 4.0;
-      this.zombieModel.group.position.set(this.zombieX, zy, this.zombieZ);
-      this.zombieModel.group.rotation.y = this.zombieYaw;
+      if (!this.zombieRestMode) {
+        const sameFloor = this.zombieFloorIdx === this.activeFloorIdx;
+        const playerInCorridor = this.playerZ >= 4.2 && this.playerZ <= 7.45;
+        const toPx = this.playerX - this.zombieX;
+        const toPz = this.playerZ - this.zombieZ;
+        const zDist = Math.hypot(toPx, toPz);
+        const fwdX = Math.sin(this.zombieYaw);
+        const fwdZ = Math.cos(this.zombieYaw);
+        const dot = zDist > 0.01 ? (toPx * fwdX + toPz * fwdZ) / zDist : 1;
+        const canSee =
+          playerInCorridor &&
+          sameFloor &&
+          zDist < (this.flashlightOn ? 18 : 11) &&
+          (dot > 0.22 || zDist < 2.4) &&
+          (!this.isHiding || this.hideSawWarning);
 
-      if (sameFloor && this.isHiding && !this.hideSawWarning && zDist < 7.5) {
-        this.heartbeatTimer -= dt;
-        if (this.heartbeatTimer <= 0) {
-          this.heartbeatTimer = 0.42;
-          this.audio.playDangerHeartbeat(0.92);
+        let tx = this.zombieTargetX;
+        let tz = 5.78; // Strictly confined to hospital corridors — NEVER enters rooms!
+        let speed = 1.65;
+        if (this.zombieBlindedTimer > 0) {
+          speed = 0;
+        } else if (canSee) {
+          tx = this.playerX;
+          tz = THREE.MathUtils.clamp(this.playerZ, 4.65, 6.95);
+          this.zombieTargetFloor = this.activeFloorIdx;
+          speed = 3.15; // Slightly slower than player sprint so skilled players can outrun!
+        } else if (Math.hypot(this.zombieX - tx, this.zombieZ - tz) < 1.0) {
+          // Pick another floor with players or patrol corridor end-to-end
+          this.zombieTargetX = this.zombieX > 0 ? -16.5 : 14.5;
+          this.zombieTargetZ = 5.78;
         }
-      }
-      if (!playerSafe && sameFloor && zDist < 1.2 && (!this.isHiding || this.hideSawWarning) && !this.downed) {
-        this.isHiding = false;
-        this.zombieKillCutscene = 1.65;
-        this.audio.playZombieBrutalKill();
+
+        const zdx = tx - this.zombieX;
+        const zdz = tz - this.zombieZ;
+        const zLen = Math.hypot(zdx, zdz);
+        if (zLen > 0.3) {
+          this.zombieX += (zdx / zLen) * speed * dt;
+          this.zombieZ = THREE.MathUtils.clamp(this.zombieZ + (zdz / zLen) * speed * dt, 4.65, 6.95);
+          this.zombieYaw = Math.atan2(zdx, zdz);
+          this.zombiePhase += speed * 3.1 * dt;
+          this.zombieModel.leftLeg.rotation.x = Math.sin(this.zombiePhase) * 0.52;
+          this.zombieModel.rightLeg.rotation.x = -Math.sin(this.zombiePhase) * 0.52;
+          this.zombieModel.leftArm.rotation.x = -1.1 + Math.sin(this.zombiePhase) * 0.25;
+          this.zombieModel.rightArm.rotation.x = -1.25 - Math.sin(this.zombiePhase) * 0.32;
+          this.zombieStepTimer -= dt;
+          if (this.zombieStepTimer <= 0) {
+            this.zombieStepTimer = canSee ? 0.38 : 0.72;
+            const factor = sameFloor ? THREE.MathUtils.clamp(1 - zDist / 26, 0, 1) : 0.12;
+            if (factor > 0.05) this.audio.playZombieFootstep(factor);
+            const zyPrint = this.zombieFloorIdx === ROOF_FLOOR_IDX ? ROOF_Y : -this.zombieFloorIdx * 4.0;
+            this.footprints.addPrint(this.zombieX, zyPrint, this.zombieZ, this.zombieYaw, 'creature', true);
+          }
+        }
+        const zy = this.zombieFloorIdx === ROOF_FLOOR_IDX ? ROOF_Y : -this.zombieFloorIdx * 4.0;
+        this.zombieModel.group.position.set(this.zombieX, zy, this.zombieZ);
+        this.zombieModel.group.rotation.y = this.zombieYaw;
+
+        if (sameFloor && this.isHiding && !this.hideSawWarning && zDist < 7.5) {
+          this.heartbeatTimer -= dt;
+          if (this.heartbeatTimer <= 0) {
+            this.heartbeatTimer = 0.42;
+            this.audio.playDangerHeartbeat(0.92);
+          }
+        }
+        if (playerInCorridor && sameFloor && zDist < 1.25 && (!this.isHiding || this.hideSawWarning) && !this.downed) {
+          this.isHiding = false;
+          this.zombieKillCutscene = 7.0; // exact 7-second anchored execution!
+          this.zombieKillElapsed = 0;
+          this.zombieKillCrunchPlayed = false;
+          this.zombieKillAnchorX = this.zombieX;
+          this.zombieKillAnchorZ = this.zombieZ;
+          this.audio.playZombieBrutalKill();
+        }
       }
     }
 
@@ -8071,8 +8830,9 @@ export class HospitalEngine {
       const dist = Math.hypot(dx, dz);
       if (dist > 13.5 || dist < 0.01) continue;
       const lookDot = (-dx * _forward.x - dz * _forward.z) / dist;
-      const playerLookingWithLight = lookDot > 0.45 && this.flashlightOn;
-      mn.frozen = playerLookingWithLight;
+      // Weeping Angel rule: freeze immediately when looked at OR hit by flashlight beam!
+      const playerLookingOrLit = (lookDot > 0.38 && this.flashlightOn) || (lookDot > 0.55 && dist < 11.5);
+      mn.frozen = playerLookingOrLit;
       if (!mn.frozen && !this.downed) {
         const stepSpd = 1.45;
         if (dist > 1.05) {
@@ -8087,18 +8847,11 @@ export class HospitalEngine {
             this.audio.playMannequinStep();
           }
         } else if (mn.attackCooldown <= 0) {
+          // Scare-only jumpscare — mannequins NEVER kill or down the player!
           mn.attackCooldown = 4.5;
-          this.knockdownAlpha = 0.85;
+          this.knockdownAlpha = 0.72;
           this.screenShake = Math.max(this.screenShake, 0.28);
           this.callbacks.onTransientMessage('mannequin_hit');
-          if (this.isMultiplayerSession && this.remoteAvatars.size > 0) {
-            this.downed = true;
-            this.downedLeft = 40;
-            this.downedPendingCause = 'stalker';
-            this.health = 1;
-          } else {
-            this.health = Math.max(15, this.health - 45);
-          }
         }
       }
     }
@@ -8286,8 +9039,8 @@ export class HospitalEngine {
       return;
     }
 
-    // Phase 2 Multiplayer Death Rules:
-    // Respawn directly without "Day 2" screen for deaths 1..4; banish after 5th death until 8-piece Recall Device!
+    // Multiplayer Death Rules:
+    // Auto-respawn directly at player bed for deaths 1..8; banish after 9th death until team activates 8-piece Recall Device!
     if (this.isMultiplayerSession) {
       this.downed = false;
       this.carriedById = null;
@@ -8298,7 +9051,7 @@ export class HospitalEngine {
       this.trappedInId = null;
       this.health = 100;
       this.stamina = 100;
-      if (this.mpDeaths >= 5) {
+      if (this.mpDeaths >= 9) {
         this.banished = true;
         this.emitWorldEvent({
           kind: 'player_banished',
@@ -8310,8 +9063,8 @@ export class HospitalEngine {
         this.callbacks.onTransientMessage(
           'caught_warn',
           this.introLanguage === 'ar'
-            ? 'طُردت مؤقتًا بعد 5 وفيات — انتظر فريقك لتجميع جهاز الاستدعاء (8 قطع)'
-            : 'Banished after 5 deaths — wait for your team to assemble the Recall Device (8 parts)',
+            ? 'طُردت مؤقتًا بعد 9 وفيات — انتظر فريقك لتجميع جهاز الاستدعاء (8 قطع)'
+            : 'Banished after 9 deaths — wait for your team to assemble the Recall Device (8 parts)',
         );
         this.emitHud();
         return;
@@ -8324,6 +9077,14 @@ export class HospitalEngine {
       this.yaw = bed.yaw;
       this.downedLeft = 40;
       this.spawnGraceTimer = 10;
+      this.robotBandageElapsed = 0;
+      this.robotBandageActiveId = null;
+      for (const rb of this.robots) {
+        if (rb.ownerId === this.localPlayerId && rb.poweredOn) {
+          rb.headingToSpawnRoom = true;
+          rb.followPaused = false;
+        }
+      }
       this.emitHud();
       return;
     }
@@ -8346,6 +9107,14 @@ export class HospitalEngine {
     this.crouching = false;
     this.sprinting = false;
     this.flashlightOn = false;
+    this.robotBandageElapsed = 0;
+    this.robotBandageActiveId = null;
+    for (const rb of this.robots) {
+      if (rb.ownerId === this.localPlayerId && rb.poweredOn) {
+        rb.headingToSpawnRoom = true;
+        rb.followPaused = false;
+      }
+    }
     this.blackoutAlpha = 1;
 
     // Move Stalker safely away so player isn't spawn-killed in Room 404
@@ -8680,7 +9449,7 @@ export class HospitalEngine {
       this.hasItemKind('flashlight') &&
       this.flashlightBattery > 0;
     const lowFlicker = this.flashlightBattery < 15 && canShine && Math.random() < 0.09 ? 0.25 : 1.0;
-    const targetIntensity = canShine ? 15.5 * lowFlicker : 0;
+    const targetIntensity = canShine ? 19.0 * lowFlicker : 0;
     this.flashlight.intensity = THREE.MathUtils.damp(this.flashlight.intensity, targetIntensity, 18, dt);
 
     _flashPos.copy(this.camera.position);
@@ -8882,7 +9651,7 @@ export class HospitalEngine {
       breathHold: Math.round(this.breathHold),
       breathActive: this.breathActive,
       watchHeld: this.watchHeld,
-      watchSecondsLeft: Math.max(0, Math.ceil(ZOMBIE_TIMER_SECONDS - this.playSeconds)),
+      watchSecondsLeft: Math.ceil(ZOMBIE_TIMER_SECONDS - this.playSeconds), // allows negative -00:01, -00:02...
       whisperMode: this.crouching || this.isHiding,
       cabinetCapacity: this.activeHideId
         ? this.hideSpotMeta.get(this.activeHideId)?.isCab
@@ -8917,7 +9686,514 @@ export class HospitalEngine {
       powerRoute: this.powerRoute,
       hasCheckpoint: this.hasSoloCheckpoint(),
       visitorFlash: this.visitorFlash,
+      introCrossFade: this.introCrossFade,
+      awakeningSkipVisible: this.mode === 'awakening' && this.awakeningTime < 4.95,
+      zombieRestMode: this.zombieActive && this.zombieRestMode,
+      zombieRestSecondsLeft: Math.max(0, Math.ceil(this.zombieCycleTimer)),
+      bossPurplePhase: this.gorillaPurplePhase,
+      slowMoActive: this.timeScale < 0.85,
+      nearbyRobot: (() => {
+        const rb = this.robots.find((r) => r.id === this.nearbyRobotId);
+        if (!rb) return null;
+        return {
+          id: rb.id,
+          nameAr: rb.nameAr,
+          nameEn: rb.nameEn,
+          poweredOn: rb.poweredOn,
+          ownedByMe: rb.ownerId === this.localPlayerId,
+          ownerName: rb.ownerName,
+          followPaused: rb.followPaused,
+          hasTape: rb.hasTape,
+          tapePlaying: rb.tapePlaying,
+          canInsertTape: !rb.hasTape && this.hasItemKind('cassette_tape'),
+          storageCount: rb.storage.length,
+          hasHealReady: robotHasHealingItem(rb),
+        };
+      })(),
+      robotStorageOpen: (() => {
+        if (!this.openRobotStorageId) return null;
+        const rb = this.robots.find((r) => r.id === this.openRobotStorageId);
+        if (!rb) return null;
+        return {
+          robotId: rb.id,
+          nameAr: rb.nameAr,
+          nameEn: rb.nameEn,
+          items: [...rb.storage],
+        };
+      })(),
+      robotBandagingProgress: THREE.MathUtils.clamp(this.robotBandageElapsed / 3.0, 0, 1),
+      nearbyGiveTargetId: this.nearbyGiveTargetId,
+      nearbyGiveTargetName: this.nearbyGiveTargetName,
+      shoveFlashAlpha: this.shoveFlashAlpha,
+      smartCrosshairTarget: this.nearbyRobotId
+        ? 'robot'
+        : this.nearbyGiveTargetId || this.nearbyReviveId || this.nearbyShoveId
+          ? 'ally'
+          : this.activePrompt?.kind === 'pickup_item'
+            ? 'item'
+            : this.activePrompt?.kind === 'door_open' || this.activePrompt?.kind === 'door_key'
+              ? 'door'
+              : 'none',
     });
+  }
+
+  private spawnDroppedInventoryItem(item: InventoryItem, x: number, z: number, floorIdx: number): void {
+    const floorY = floorIdx === ROOF_FLOOR_IDX ? ROOF_Y : floorIdx === BASEMENT_FLOOR_IDX ? BASEMENT_Y : -floorIdx * 4.0;
+    this.collisions.resolveCircle(x, z, 0.14, _resolveOut, floorIdx);
+    const mesh = createPhase2ItemMesh(item.kind, this.palette);
+    const cloneUid = `${item.uid}_${Math.random().toString(36).slice(2, 6)}`;
+    mesh.position.set(_resolveOut.x, floorY + 0.65, _resolveOut.z);
+    mesh.rotation.set(0, Math.random() * Math.PI * 2, 0);
+    mesh.visible = floorIdx === this.activeFloorIdx;
+    this.scene.add(mesh);
+
+    const dropEnt: WorldItemEntity = {
+      uid: cloneUid,
+      kind: item.kind,
+      floorIdx,
+      nameAr: item.nameAr,
+      nameEn: item.nameEn,
+      noteData: item.noteCode ? CLUE_NOTES[`note_${item.noteCode}`] : undefined,
+      uses: item.uses,
+      maxUses: item.maxUses,
+      mesh,
+      picked: false,
+      falling: true,
+      vy: 0,
+      groundY: floorY + 0.015,
+      origParent: this.scene,
+      origFloorIdx: floorIdx,
+      origLocalPos: new THREE.Vector3(_resolveOut.x, floorY + 0.015, _resolveOut.z),
+      origRotY: mesh.rotation.y,
+    };
+    this.worldItems.push(dropEnt);
+    this.interactables.push({
+      id: `item_${cloneUid}`,
+      floorIdx: -1,
+      mesh,
+      maxDist: 2.45,
+      active: () =>
+        !dropEnt.picked &&
+        dropEnt.floorIdx === this.activeFloorIdx &&
+        this.isItemAccessible(dropEnt),
+      prompt: () => ({
+        id: `item_${cloneUid}`,
+        kind: 'pickup_item',
+        labelAr: `التقاط: ${dropEnt.nameAr}`,
+        labelEn: `Take: ${dropEnt.nameEn}`,
+      }),
+    });
+  }
+
+  private addItemToInventoryOrDrop(item: InventoryItem): void {
+    const qtyToAdd = Math.max(1, item.quantity ?? 1);
+    if (isStackableConsumable(item.kind)) {
+      const existing = this.inventory.find(
+        (s) => s !== null && s.kind === item.kind && (s.quantity ?? 1) < MAX_CONSUMABLE_STACK,
+      );
+      if (existing) {
+        const nextQty = (existing.quantity ?? 1) + qtyToAdd;
+        if (nextQty <= MAX_CONSUMABLE_STACK) {
+          existing.quantity = nextQty;
+          this.emitHud();
+          return;
+        }
+        existing.quantity = MAX_CONSUMABLE_STACK;
+      }
+    }
+    const freeIdx = this.inventory.findIndex((s) => s === null);
+    if (freeIdx !== -1) {
+      this.inventory[freeIdx] = { ...item, quantity: qtyToAdd };
+      this.emitHud();
+      return;
+    }
+    // Inventory full -> drop cleanly 1.0m in front of player
+    _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+    this.spawnDroppedInventoryItem(
+      { ...item, quantity: 1 },
+      this.playerX + _forward.x * 1.0,
+      this.playerZ + _forward.z * 1.0,
+      this.activeFloorIdx,
+    );
+  }
+
+  private broadcastRobotState(rb: CompanionRobotEntity): void {
+    this.emitWorldEvent({
+      kind: 'robot_state',
+      robotId: rb.id,
+      ownerId: rb.ownerId,
+      ownerName: rb.ownerName,
+      ownerColor: rb.ownerColor,
+      poweredOn: rb.poweredOn,
+      followPaused: rb.followPaused,
+      storage: [...rb.storage],
+      hasTape: rb.hasTape,
+      tapePlaying: rb.tapePlaying,
+    });
+  }
+
+  private ejectRobotTapeToFloor(rb: CompanionRobotEntity): void {
+    rb.hasTape = false;
+    rb.tapePlaying = false;
+    rb.tapeElapsed = 0;
+    const tapeItem: InventoryItem = {
+      uid: `tape_${Date.now().toString(36)}`,
+      kind: 'cassette_tape',
+      nameAr: ITEM_NAMES.cassette_tape.ar,
+      nameEn: ITEM_NAMES.cassette_tape.en,
+      quantity: 1,
+    };
+    const dropX = rb.x + Math.sin(rb.yaw) * 0.75;
+    const dropZ = rb.z + Math.cos(rb.yaw) * 0.75;
+    this.spawnDroppedInventoryItem(tapeItem, dropX, dropZ, rb.floorIdx);
+    this.audio.playRobotChime('eject');
+    drawRobotChestScreen(rb, this.elapsed);
+    this.broadcastRobotState(rb);
+  }
+
+  toggleRobotFollow(robotId: string): void {
+    const rb = this.robots.find((r) => r.id === robotId);
+    if (!rb) return;
+    if (!rb.poweredOn) {
+      rb.poweredOn = true;
+      rb.ownerId = this.localPlayerId;
+      rb.ownerName = this.localPlayerName;
+      rb.ownerColor = this.localPlayerColor;
+      rb.followPaused = false;
+      rb.headingToSpawnRoom = false;
+      rb.ownerBeacon.visible = true;
+      rb.ownerBeaconMat.color.set(rb.ownerColor);
+      this.handReachAnim = 1.0;
+      this.audio.playRobotChime('power');
+    } else if (rb.ownerId && rb.ownerId !== this.localPlayerId) {
+      return;
+    } else {
+      rb.followPaused = !rb.followPaused;
+      rb.headingToSpawnRoom = false;
+      this.handReachAnim = 0.7;
+      this.audio.playRobotChime('tape');
+    }
+    drawRobotChestScreen(rb, this.elapsed);
+    this.broadcastRobotState(rb);
+    this.emitHud();
+  }
+
+  toggleRobotTape(robotId: string): void {
+    const rb = this.robots.find((r) => r.id === robotId);
+    if (!rb) return;
+    if (rb.ownerId && rb.ownerId !== this.localPlayerId) return;
+    if (rb.hasTape) {
+      rb.hasTape = false;
+      rb.tapePlaying = false;
+      rb.tapeElapsed = 0;
+      const tapeItem: InventoryItem = {
+        uid: `tape_${Date.now().toString(36)}`,
+        kind: 'cassette_tape',
+        nameAr: ITEM_NAMES.cassette_tape.ar,
+        nameEn: ITEM_NAMES.cassette_tape.en,
+        quantity: 1,
+      };
+      this.addItemToInventoryOrDrop(tapeItem);
+      this.handReachAnim = 1.0;
+      this.audio.playRobotChime('eject');
+    } else {
+      const idx = this.inventory.findIndex((s) => s !== null && s.kind === 'cassette_tape');
+      if (idx === -1) return;
+      this.consumeOneAtSlot(idx);
+      if (!rb.poweredOn) {
+        rb.poweredOn = true;
+        rb.ownerId = this.localPlayerId;
+        rb.ownerName = this.localPlayerName;
+        rb.ownerColor = this.localPlayerColor;
+        rb.ownerBeacon.visible = true;
+        rb.ownerBeaconMat.color.set(rb.ownerColor);
+      }
+      rb.hasTape = true;
+      rb.tapePlaying = true;
+      rb.tapeElapsed = 0;
+      this.handReachAnim = 1.0;
+      this.audio.playRobotChime('tape');
+    }
+    drawRobotChestScreen(rb, this.elapsed);
+    this.broadcastRobotState(rb);
+    this.emitHud();
+  }
+
+  openRobotStorage(robotId: string): void {
+    const rb = this.robots.find((r) => r.id === robotId);
+    if (!rb) return;
+    if (rb.ownerId && rb.ownerId !== this.localPlayerId) return;
+    this.openRobotStorageId = robotId;
+    this.audio.playUiTick();
+    this.emitHud();
+  }
+
+  closeRobotStorage(): void {
+    this.openRobotStorageId = null;
+    this.emitHud();
+  }
+
+  robotStorageDeposit(): void {
+    if (!this.openRobotStorageId) return;
+    const rb = this.robots.find((r) => r.id === this.openRobotStorageId);
+    if (!rb || rb.storage.length >= ROBOT_MAX_STORAGE) return;
+    const item = this.inventory[this.selectedSlot];
+    if (!item || item.kind === 'recall_device') return;
+    rb.storage.push({ ...item, quantity: 1 });
+    this.consumeOneAtSlot(this.selectedSlot);
+    if (!rb.poweredOn) {
+      rb.poweredOn = true;
+      rb.ownerId = this.localPlayerId;
+      rb.ownerName = this.localPlayerName;
+      rb.ownerColor = this.localPlayerColor;
+      rb.ownerBeacon.visible = true;
+      rb.ownerBeaconMat.color.set(rb.ownerColor);
+    }
+    this.audio.playItemPickup();
+    drawRobotChestScreen(rb, this.elapsed);
+    this.broadcastRobotState(rb);
+    this.emitHud();
+  }
+
+  robotStorageWithdraw(idx: number): void {
+    if (!this.openRobotStorageId) return;
+    const rb = this.robots.find((r) => r.id === this.openRobotStorageId);
+    if (!rb) return;
+    const item = rb.storage[idx];
+    if (!item) return;
+    rb.storage.splice(idx, 1);
+    this.addItemToInventoryOrDrop(item);
+    this.audio.playItemPickup();
+    drawRobotChestScreen(rb, this.elapsed);
+    this.broadcastRobotState(rb);
+    this.emitHud();
+  }
+
+  private updatePhase1WorldSystems(dt: number): void {
+    // 1. Update 3-minute persistent blood decals & anime ground crack/fire/smoke FX
+    this.persistentBlood.update(dt, this.activeFloorIdx);
+    this.combatFX?.update(dt);
+    this.handReachAnim = Math.max(0, this.handReachAnim - dt * 3.2);
+
+    // 2. Direct 1m teammate handoff target detection (switches Drop button -> Give!)
+    this.nearbyGiveTargetId = null;
+    this.nearbyGiveTargetName = null;
+    const heldItem = this.inventory[this.selectedSlot];
+    if (heldItem && !this.downed && !this.isHiding) {
+      _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+      let bestDist = 1.25;
+      this.remoteAvatars.forEach((av) => {
+        if (av.currentFloorIdx !== this.activeFloorIdx) return;
+        const dx = av.currentX - this.playerX;
+        const dz = av.currentZ - this.playerZ;
+        const d = Math.hypot(dx, dz);
+        if (d < bestDist && d > 0.05) {
+          const dot = (dx * _forward.x + dz * _forward.z) / d;
+          if (dot > 0.45) {
+            bestDist = d;
+            this.nearbyGiveTargetId = av.id;
+            this.nearbyGiveTargetName = av.displayName;
+          }
+        }
+      });
+    }
+
+    // 3. Nearest companion robot within 1.65m for 1m interactive buttons
+    this.nearbyRobotId = null;
+    if (!this.downed && !this.isHiding) {
+      let bestRobotDist = 1.65;
+      for (const rb of this.robots) {
+        if (rb.floorIdx !== this.activeFloorIdx) continue;
+        const d = Math.hypot(rb.x - this.playerX, rb.z - this.playerZ);
+        if (d < bestRobotDist) {
+          bestRobotDist = d;
+          this.nearbyRobotId = rb.id;
+        }
+      }
+    }
+
+    // Close robot storage modal if player walked too far away
+    if (this.openRobotStorageId) {
+      const openRb = this.robots.find((r) => r.id === this.openRobotStorageId);
+      if (!openRb || openRb.floorIdx !== this.activeFloorIdx || Math.hypot(openRb.x - this.playerX, openRb.z - this.playerZ) > 3.2) {
+        this.openRobotStorageId = null;
+      }
+    }
+
+    // 4. Update all 3 Companion Robots (LEDs, chest screen, VHS tape, follow, auto-bandage 3s, auto-revive)
+    this.robotScreenTick += dt;
+    const refreshScreens = this.robotScreenTick >= 0.16;
+    if (refreshScreens) this.robotScreenTick = 0;
+
+    let anyBandaging = false;
+    const pulse = 0.5 + Math.sin(this.elapsed * 3.8) * 0.5;
+
+    for (const rb of this.robots) {
+      // Smart Chest LED
+      const hasHeal = robotHasHealingItem(rb);
+      if (!rb.poweredOn) {
+        rb.ledMat.color.setHex(0x3a4a4e);
+        rb.ledMat.emissive.setHex(0x12181a);
+        rb.ledMat.emissiveIntensity = 0.25;
+      } else if (hasHeal) {
+        rb.ledMat.color.setHex(0x28f08a);
+        rb.ledMat.emissive.setHex(0x16c269);
+        rb.ledMat.emissiveIntensity = 1.25;
+      } else if (rb.storage.length === 0) {
+        rb.ledMat.color.setHex(0xffa438);
+        rb.ledMat.emissive.setHex(0xff7414);
+        rb.ledMat.emissiveIntensity = 0.28 + pulse * 0.95;
+      } else {
+        rb.ledMat.color.setHex(0x66e0d2);
+        rb.ledMat.emissive.setHex(0x18a89a);
+        rb.ledMat.emissiveIntensity = 0.72;
+      }
+
+      if (rb.ownerBeacon.visible) {
+        rb.ownerBeacon.rotation.y += dt * 1.9;
+        rb.ownerBeacon.position.y = 1.82 + Math.sin(this.elapsed * 2.8) * 0.06;
+      }
+
+      // VHS/Cassette playback -> auto eject to floor when finished
+      if (rb.hasTape && rb.tapePlaying) {
+        rb.tapeElapsed += dt;
+        if (rb.tapeElapsed >= rb.tapeDuration) {
+          this.ejectRobotTapeToFloor(rb);
+        }
+      }
+
+      // Follow logic (or walk back to spawn Room 404 on owner death)
+      let moveSpeed = 0;
+      if (rb.headingToSpawnRoom) {
+        const targetX = 0.5;
+        const targetZ = 2.0;
+        if (rb.floorIdx !== 0) {
+          // Head to stairwell then hop up toward F4 Room 404
+          const distStair = Math.hypot(16.2 - rb.x, 5.78 - rb.z);
+          if (distStair < 1.2) {
+            rb.floorIdx = 0;
+            rb.x = 16.0;
+            rb.z = 5.78;
+            rb.y = 0;
+          } else {
+            const ang = Math.atan2(16.2 - rb.x, 5.78 - rb.z);
+            moveSpeed = 2.5;
+            rb.x += Math.sin(ang) * moveSpeed * dt;
+            rb.z += Math.cos(ang) * moveSpeed * dt;
+            rb.yaw = ang;
+          }
+        } else {
+          const dx = targetX - rb.x;
+          const dz = targetZ - rb.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist > 0.65) {
+            moveSpeed = 2.5;
+            const ang = Math.atan2(dx, dz);
+            rb.x += Math.sin(ang) * moveSpeed * dt;
+            rb.z += Math.cos(ang) * moveSpeed * dt;
+            rb.yaw = ang;
+          } else {
+            rb.headingToSpawnRoom = false;
+            rb.followPaused = true;
+          }
+        }
+      } else if (rb.poweredOn && !rb.followPaused && rb.ownerId) {
+        let tx = rb.x;
+        let tz = rb.z;
+        let targetFloor = rb.floorIdx;
+        if (rb.ownerId === this.localPlayerId) {
+          tx = this.playerX;
+          tz = this.playerZ;
+          targetFloor = this.activeFloorIdx;
+        } else {
+          const ownerAv = this.remoteAvatars.get(rb.ownerId);
+          if (ownerAv) {
+            tx = ownerAv.currentX;
+            tz = ownerAv.currentZ;
+            targetFloor = ownerAv.currentFloorIdx;
+          }
+        }
+
+        if (rb.floorIdx !== targetFloor) {
+          // Smoothly catch up when owner changes floor
+          rb.floorIdx = targetFloor;
+          rb.y = targetFloor === ROOF_FLOOR_IDX ? ROOF_Y : targetFloor === BASEMENT_FLOOR_IDX ? BASEMENT_Y : -targetFloor * 4.0;
+          rb.x = tx - 1.25;
+          rb.z = tz;
+        } else {
+          const dx = tx - rb.x;
+          const dz = tz - rb.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist > 1.65) {
+            moveSpeed = Math.min(3.55, 1.5 + (dist - 1.65) * 1.4);
+            const ang = Math.atan2(dx, dz);
+            rb.x += Math.sin(ang) * moveSpeed * dt;
+            rb.z += Math.cos(ang) * moveSpeed * dt;
+            this.collisions.resolveCircle(rb.x, rb.z, 0.36, _resolveOut, rb.floorIdx);
+            rb.x = _resolveOut.x;
+            rb.z = _resolveOut.z;
+            rb.yaw = ang;
+          }
+        }
+      }
+
+      if (moveSpeed > 0.05) {
+        rb.wheelL.rotation.z -= moveSpeed * dt * 5.2;
+        rb.wheelR.rotation.z -= moveSpeed * dt * 5.2;
+      }
+      rb.group.position.set(rb.x, rb.y, rb.z);
+      rb.group.rotation.y = rb.yaw;
+      rb.headGroup.rotation.y = Math.sin(this.elapsed * 0.9 + rb.homeX) * 0.14;
+
+      if (refreshScreens && rb.floorIdx === this.activeFloorIdx) {
+        drawRobotChestScreen(rb, this.elapsed);
+      }
+
+      // Auto-Revive & 3s Auto-Bandage for local owner
+      if (rb.poweredOn && rb.ownerId === this.localPlayerId && rb.floorIdx === this.activeFloorIdx) {
+        const ownerDist = Math.hypot(rb.x - this.playerX, rb.z - this.playerZ);
+        if (this.downed && ownerDist < 2.6 && robotHasBloodBag(rb)) {
+          const bloodIdx = rb.storage.findIndex((it) => it.kind === 'blood_bag');
+          if (bloodIdx !== -1) {
+            rb.storage.splice(bloodIdx, 1);
+            this.downed = false;
+            this.health = 65;
+            this.bleeding = false;
+            this.audio.playRobotChime('heal');
+            drawRobotChestScreen(rb, this.elapsed);
+            this.broadcastRobotState(rb);
+          }
+        } else if (!this.downed && this.health < 100 && ownerDist < 2.5 && hasHeal) {
+          anyBandaging = true;
+          if (this.lastInputLen < 0.08) {
+            this.robotBandageActiveId = rb.id;
+            this.robotBandageElapsed += dt;
+            if (this.robotBandageElapsed >= 3.0) {
+              const healIdx = rb.storage.findIndex((it) => it.kind === 'med_bottle' || it.kind === 'crafted_bandage');
+              if (healIdx !== -1) {
+                rb.storage.splice(healIdx, 1);
+                this.health = Math.min(100, this.health + 45);
+                this.bleeding = false;
+                this.poisonTimer = 0;
+                this.audio.playRobotChime('heal');
+                drawRobotChestScreen(rb, this.elapsed);
+                this.broadcastRobotState(rb);
+              }
+              this.robotBandageElapsed = 0;
+              this.robotBandageActiveId = null;
+            }
+          } else {
+            // Cancel if owner moves; retries automatically when owner stops!
+            this.robotBandageElapsed = 0;
+          }
+        }
+      }
+    }
+
+    if (!anyBandaging) {
+      this.robotBandageElapsed = 0;
+      this.robotBandageActiveId = null;
+    }
   }
 
   dispose(): void {
@@ -8951,6 +10227,11 @@ export class HospitalEngine {
     this.bacteriaModel.dispose();
     this.clownModel.dispose();
     this.mimicShadow.dispose();
+    this.breakableRoofWall.dispose();
+    this.persistentBlood.dispose();
+    this.combatFX?.dispose();
+    for (const av of this.introFighters) av.dispose();
+    for (const rb of this.robots) rb.dispose();
     this.wristwatch.dispose();
     for (const tw of this.tripwires) tw.dispose();
     for (const rf of this.rottenFloors) rf.dispose();

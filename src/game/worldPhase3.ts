@@ -153,6 +153,7 @@ export interface Phase3WorldResult {
   };
   owlPos: THREE.Vector3;
   basementFlicker: { light: THREE.PointLight; base: number };
+  updateGrass: (elapsed: number) => void;
 }
 
 export function buildBasementAndCourtyard(
@@ -538,29 +539,49 @@ export function buildBasementAndCourtyard(
   gravel.receiveShadow = true;
   courtyardGroup.add(gravel);
 
-  // Dense Grass Tufts (InstancedMesh for crisp 60 FPS Android speed!)
-  const bladeGeo = new THREE.ConeGeometry(0.08, 0.42, 4);
-  const bladeMat = new THREE.MeshStandardMaterial({ color: 0x243b22, roughness: 0.92 });
+  // Dense Dark-Green Animated Wind-Swaying Grass (InstancedMesh for steady 60 FPS!)
+  const bladeGeo = new THREE.ConeGeometry(0.085, 0.48, 4);
+  bladeGeo.translate(0, 0.24, 0);
+  const bladeMat = new THREE.MeshStandardMaterial({ color: 0x1d3b22, roughness: 0.88, metalness: 0.04 });
   const grassCount = 260;
   const grassInst = new THREE.InstancedMesh(bladeGeo, bladeMat, grassCount);
   const dummy = new THREE.Object3D();
   const cColor = new THREE.Color();
+  const grassBases: { x: number; z: number; sx: number; sy: number; sz: number; ry: number; phase: number }[] = [];
   for (let i = 0; i < grassCount; i++) {
     const gx = -51.5 + Math.random() * 27.5;
     let gz = -16 + Math.random() * 44;
     if (gz > 2.8 && gz < 8.8) gz = Math.random() > 0.5 ? gz + 6.5 : gz - 6.5;
-    dummy.position.set(gx, 0.18, gz);
-    dummy.scale.set(0.8 + Math.random() * 0.7, 0.65 + Math.random() * 0.9, 0.8 + Math.random() * 0.7);
-    dummy.rotation.y = Math.random() * Math.PI * 2;
+    const sx = 0.82 + Math.random() * 0.72;
+    const sy = 0.7 + Math.random() * 0.95;
+    const sz = 0.82 + Math.random() * 0.72;
+    const ry = Math.random() * Math.PI * 2;
+    grassBases.push({ x: gx, z: gz, sx, sy, sz, ry, phase: gx * 0.28 + gz * 0.21 });
+    dummy.position.set(gx, 0, gz);
+    dummy.scale.set(sx, sy, sz);
+    dummy.rotation.set(0, ry, 0);
     dummy.updateMatrix();
     grassInst.setMatrixAt(i, dummy.matrix);
-    cColor.setHSL(0.32 + (Math.random() - 0.5) * 0.05, 0.28, 0.14 + Math.random() * 0.08);
+    cColor.setHSL(0.33 + (Math.random() - 0.5) * 0.04, 0.36, 0.13 + Math.random() * 0.09);
     grassInst.setColorAt(i, cColor);
   }
   grassInst.instanceMatrix.needsUpdate = true;
   if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
   grassInst.computeBoundingSphere();
   courtyardGroup.add(grassInst);
+
+  const updateGrass = (elapsed: number) => {
+    for (let i = 0; i < grassCount; i++) {
+      const b = grassBases[i];
+      const sway = Math.sin(elapsed * 2.15 + b.phase) * 0.22 + Math.sin(elapsed * 3.8 + b.phase * 1.7) * 0.07;
+      dummy.position.set(b.x, 0, b.z);
+      dummy.scale.set(b.sx, b.sy, b.sz);
+      dummy.rotation.set(sway * 0.45, b.ry, sway);
+      dummy.updateMatrix();
+      grassInst.setMatrixAt(i, dummy.matrix);
+    }
+    grassInst.instanceMatrix.needsUpdate = true;
+  };
 
   // Perimeter Stone/Iron Wall enclosing Courtyard cleanly
   const fenceMat = new THREE.MeshStandardMaterial({ color: 0x2a2e2c, roughness: 0.92 });
@@ -802,5 +823,6 @@ export function buildBasementAndCourtyard(
     guardDog,
     owlPos,
     basementFlicker: { light: l1, base: 2.8 },
+    updateGrass,
   };
 }

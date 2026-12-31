@@ -971,7 +971,12 @@ export function createHospitalChair(mat: MaterialPalette): THREE.Group {
 export function createMoonlitWindow(
   mat: MaterialPalette,
   textures: ProceduralTextureSet,
-): { group: THREE.Group; curtainLeft: THREE.Mesh; curtainRight: THREE.Mesh } {
+): {
+  group: THREE.Group;
+  curtainLeft: THREE.Mesh;
+  curtainRight: THREE.Mesh;
+  updateVista: (elapsed: number, lightningAlpha: number) => void;
+} {
   const group = new THREE.Group();
   const winW = 2.6;
   const winH = 1.65;
@@ -992,7 +997,7 @@ export function createMoonlitWindow(
     group.add(jamb);
   }
 
-  // Interior mullions (2 verticals + 1 horizontal transom)
+  // Interior mullions
   for (const mx of [-winW / 6, winW / 6]) {
     const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.04, winH, 0.08), mat.darkSteel);
     mullion.position.set(mx, 0, -0.02);
@@ -1006,7 +1011,7 @@ export function createMoonlitWindow(
   const glassMat = new THREE.MeshBasicMaterial({
     map: textures.windowGlassColor,
     transparent: true,
-    opacity: 0.72,
+    opacity: 0.68,
     depthWrite: false,
     side: THREE.DoubleSide,
   });
@@ -1015,33 +1020,106 @@ export function createMoonlitWindow(
   glass.renderOrder = 2;
   group.add(glass);
 
-  // Exterior night backdrop behind window + glowing moon disc
-  const skyBack = new THREE.Mesh(
-    new THREE.PlaneGeometry(6.8, 5.2),
-    new THREE.MeshBasicMaterial({ color: 0x0b1522 }),
-  );
-  skyBack.position.set(0, 0.35, -3.4);
+  // Exterior night storm sky backdrop (brightens dramatically on lightning flashes!)
+  const skyBackMat = new THREE.MeshBasicMaterial({ color: 0x0a1320 });
+  const skyBack = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 5.6), skyBackMat);
+  skyBack.position.set(0, 0.35, -3.6);
   group.add(skyBack);
 
   const moon = new THREE.Mesh(
     new THREE.CircleGeometry(0.46, 24),
     new THREE.MeshBasicMaterial({ color: 0xdcebf7 }),
   );
-  moon.position.set(-0.55, 0.62, -3.2);
+  moon.position.set(-0.62, 0.72, -3.45);
   group.add(moon);
 
-  // Distant dark tree/building silhouettes outside
-  const silMat = new THREE.MeshBasicMaterial({ color: 0x060a0e });
-  const farWing = new THREE.Mesh(new THREE.BoxGeometry(3.2, 2.2, 0.2), silMat);
-  farWing.position.set(1.4, -0.55, -2.5);
+  // Courtyard ground horizon strip + dark green animated wind-swaying grass vista
+  const groundStrip = new THREE.Mesh(
+    new THREE.PlaneGeometry(7.6, 2.2),
+    new THREE.MeshBasicMaterial({ color: 0x0b160d }),
+  );
+  groundStrip.position.set(0, -1.08, -2.85);
+  group.add(groundStrip);
+
+  const grassMat = new THREE.MeshBasicMaterial({ color: 0x18341c });
+  const vistaBlades: THREE.Mesh[] = [];
+  const bladeGeo = new THREE.ConeGeometry(0.06, 0.42, 4);
+  bladeGeo.translate(0, 0.21, 0);
+  for (let i = 0; i < 26; i++) {
+    const bl = new THREE.Mesh(bladeGeo, grassMat);
+    const gx = -2.2 + i * 0.175;
+    bl.position.set(gx, -0.84 + (i % 3) * 0.04, -2.55 - (i % 2) * 0.15);
+    bl.scale.set(0.9, 0.75 + (i % 4) * 0.22, 0.9);
+    group.add(bl);
+    vistaBlades.push(bl);
+  }
+
+  // Dark monster forest trees & twisted branches framing the courtyard
+  const silMat = new THREE.MeshBasicMaterial({ color: 0x05080c });
+  const farWing = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.1, 0.15), silMat);
+  farWing.position.set(2.05, -0.5, -2.95);
   group.add(farWing);
 
-  for (let b = 0; b < 3; b++) {
-    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.08, 2.2, 6), silMat);
-    trunk.position.set(-1.3 + b * 0.48, -0.5 + (b % 2) * 0.2, -2.2 - b * 0.12);
-    trunk.rotation.z = (b - 1) * 0.14;
+  for (let b = 0; b < 7; b++) {
+    const tx = -2.1 + b * 0.62;
+    const h = 2.0 + (b % 3) * 0.48;
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.09, h, 6), silMat);
+    trunk.position.set(tx, -0.3 + (b % 2) * 0.16, -2.75 - (b % 3) * 0.14);
+    trunk.rotation.z = ((b % 3) - 1) * 0.12;
     group.add(trunk);
+
+    const canopy = new THREE.Mesh(new THREE.ConeGeometry(0.32 + (b % 2) * 0.12, 0.95, 6), silMat);
+    canopy.position.set(tx, 0.45 + (b % 2) * 0.22, -2.76 - (b % 3) * 0.14);
+    group.add(canopy);
   }
+
+  // Shadowy Monster Silhouettes lurking below in the forest with glowing eyes!
+  const monsterEyeMat = new THREE.MeshBasicMaterial({ color: 0xff2a1e, transparent: true, opacity: 0.75 });
+  const monsterPositions: [number, number, number][] = [
+    [-0.95, -0.38, -2.42],
+    [0.32, -0.45, -2.52],
+    [1.15, -0.34, -2.62],
+  ];
+  const monsterSils: THREE.Group[] = [];
+  for (let i = 0; i < monsterPositions.length; i++) {
+    const [mx, my, mz] = monsterPositions[i];
+    const mg = new THREE.Group();
+    mg.position.set(mx, my, mz);
+    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.14, 0.34 + i * 0.06, 4, 8), silMat);
+    mg.add(body);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), silMat);
+    head.position.set(0, 0.28 + i * 0.03, 0);
+    mg.add(head);
+    for (const ex of [-0.038, 0.038]) {
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.018, 6, 6), monsterEyeMat);
+      eye.position.set(ex, 0.29 + i * 0.03, 0.1);
+      mg.add(eye);
+    }
+    group.add(mg);
+    monsterSils.push(mg);
+  }
+
+  // Animated exterior rain streaks outside the glass
+  const rainCount = 34;
+  const rainPos = new Float32Array(rainCount * 6);
+  for (let i = 0; i < rainCount; i++) {
+    const rx = -1.6 + Math.random() * 3.2;
+    const ry = -1.0 + Math.random() * 2.2;
+    const rz = -0.6 - Math.random() * 1.4;
+    rainPos[i * 6] = rx;
+    rainPos[i * 6 + 1] = ry;
+    rainPos[i * 6 + 2] = rz;
+    rainPos[i * 6 + 3] = rx - 0.04;
+    rainPos[i * 6 + 4] = ry - 0.28;
+    rainPos[i * 6 + 5] = rz;
+  }
+  const rainGeo = new THREE.BufferGeometry();
+  rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
+  const rainLines = new THREE.LineSegments(
+    rainGeo,
+    new THREE.LineBasicMaterial({ color: 0xaad0f0, transparent: true, opacity: 0.45, depthWrite: false }),
+  );
+  group.add(rainLines);
 
   // Curtain rod
   const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, winW + 0.56, 10), mat.chrome);
@@ -1074,7 +1152,7 @@ export function createMoonlitWindow(
   const beamMat = new THREE.MeshBasicMaterial({
     map: textures.moonGlow,
     transparent: true,
-    opacity: 0.22,
+    opacity: 0.24,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
@@ -1085,7 +1163,45 @@ export function createMoonlitWindow(
   beam1.renderOrder = 4;
   group.add(beam1);
 
-  return { group, curtainLeft, curtainRight };
+  const skyBase = new THREE.Color(0x0a1320);
+  const skyFlash = new THREE.Color(0x6c8db8);
+  const grassBase = new THREE.Color(0x18341c);
+  const grassFlash = new THREE.Color(0x3a6b40);
+
+  const updateVista = (elapsed: number, lightningAlpha: number) => {
+    const la = THREE.MathUtils.clamp(lightningAlpha, 0, 1);
+    skyBackMat.color.lerpColors(skyBase, skyFlash, la);
+    grassMat.color.lerpColors(grassBase, grassFlash, la * 0.85);
+    beamMat.opacity = 0.24 + la * 0.42;
+
+    // Wind sway on dark green exterior grass blades
+    for (let i = 0; i < vistaBlades.length; i++) {
+      vistaBlades[i].rotation.z = Math.sin(elapsed * 2.6 + i * 0.45) * 0.28 + Math.sin(elapsed * 4.4 + i) * 0.08;
+    }
+
+    // Subtle lurking sway + glowing eyes flashing under lightning
+    for (let i = 0; i < monsterSils.length; i++) {
+      monsterSils[i].position.x = monsterPositions[i][0] + Math.sin(elapsed * 0.75 + i * 2.1) * 0.14;
+      monsterSils[i].rotation.z = Math.sin(elapsed * 1.1 + i) * 0.04;
+    }
+    monsterEyeMat.opacity = 0.48 + Math.sin(elapsed * 3.1) * 0.25 + la * 0.35;
+
+    // Falling rain streaks outside the pane
+    const arr = rainGeo.attributes.position.array as Float32Array;
+    for (let i = 0; i < rainCount; i++) {
+      const idx = i * 6;
+      arr[idx + 1] -= 0.085;
+      arr[idx + 4] -= 0.085;
+      if (arr[idx + 1] < -1.1) {
+        const ny = 1.25;
+        arr[idx + 1] = ny;
+        arr[idx + 4] = ny - 0.28;
+      }
+    }
+    rainGeo.attributes.position.needsUpdate = true;
+  };
+
+  return { group, curtainLeft, curtainRight, updateVista };
 }
 
 /**

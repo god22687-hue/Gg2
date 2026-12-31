@@ -535,11 +535,7 @@ export class NightWeatherSystem {
 
   private readonly rainLines: THREE.LineSegments;
   private readonly rainPositions: Float32Array;
-  private readonly rainCount = 260;
-
-  private readonly snowPoints: THREE.Points;
-  private readonly snowPositions: Float32Array;
-  private readonly snowCount = 200;
+  private readonly rainCount = 300;
 
   constructor(scene: THREE.Scene) {
     scene.add(this.group);
@@ -588,27 +584,6 @@ export class NightWeatherSystem {
     this.rainLines = new THREE.LineSegments(rainGeo, rainMat);
     this.group.add(this.rainLines);
 
-    // 3D Drifting Snowflakes STRICTLY EXTERIOR
-    this.snowPositions = new Float32Array(this.snowCount * 3);
-    for (let i = 0; i < this.snowCount; i++) {
-      const [sx, sz] = pickExteriorXZ();
-      this.snowPositions[i * 3] = sx;
-      this.snowPositions[i * 3 + 1] = -14 + Math.random() * 34;
-      this.snowPositions[i * 3 + 2] = sz;
-    }
-    const snowGeo = new THREE.BufferGeometry();
-    snowGeo.setAttribute('position', new THREE.BufferAttribute(this.snowPositions, 3));
-    const snowMat = new THREE.PointsMaterial({
-      color: 0xe4edf5,
-      size: 0.16,
-      transparent: true,
-      opacity: 0.72,
-      depthWrite: false,
-    });
-    this.snowPoints = new THREE.Points(snowGeo, snowMat);
-    this.snowPoints.visible = false;
-    this.group.add(this.snowPoints);
-
     this.applyPhase('full');
   }
 
@@ -642,39 +617,28 @@ export class NightWeatherSystem {
     }
 
     this.weatherTimer += dt;
-    if (this.weatherTimer >= 75) {
+    if (this.weatherTimer >= 85) {
       this.weatherTimer = 0;
-      const order: WeatherType[] = ['rain', 'snow', 'clear'];
+      const order: WeatherType[] = ['rain', 'clear'];
       this.weatherType = order[(order.indexOf(this.weatherType) + 1) % order.length];
       this.rainLines.visible = this.weatherType === 'rain';
-      this.snowPoints.visible = this.weatherType === 'snow';
     }
 
     if (this.rainLines.visible) {
       const pos = this.rainPositions;
       for (let i = 0; i < this.rainCount; i++) {
         const idx = i * 6;
-        pos[idx + 1] -= 18 * dt;
-        pos[idx + 4] -= 18 * dt;
+        pos[idx + 1] -= 20 * dt;
+        pos[idx + 4] -= 20 * dt;
         if (pos[idx + 1] < -16) {
           const ny = 18;
           pos[idx + 1] = ny;
-          pos[idx + 4] = ny - 0.85;
+          pos[idx + 4] = ny - 0.92;
         }
       }
       this.rainLines.geometry.attributes.position.needsUpdate = true;
     }
-
-    if (this.snowPoints.visible) {
-      const pos = this.snowPositions;
-      for (let i = 0; i < this.snowCount; i++) {
-        const idx = i * 3;
-        pos[idx] += Math.sin(elapsed * 0.8 + i) * 0.35 * dt;
-        pos[idx + 1] -= 1.8 * dt;
-        if (pos[idx + 1] < -16) pos[idx + 1] = 18;
-      }
-      this.snowPoints.geometry.attributes.position.needsUpdate = true;
-    }
+    void elapsed;
   }
 
   dispose(): void {
@@ -682,8 +646,6 @@ export class NightWeatherSystem {
     this.moonMat.dispose();
     this.rainLines.geometry.dispose();
     (this.rainLines.material as THREE.Material).dispose();
-    this.snowPoints.geometry.dispose();
-    (this.snowPoints.material as THREE.Material).dispose();
   }
 }
 

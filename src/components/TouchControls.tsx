@@ -135,6 +135,7 @@ interface TouchControlsProps {
   onPeekSide?: (side: -1 | 0 | 1) => void;
   wallWriteMode?: 'off' | 'blood' | 'chalk';
   onCycleWallWrite?: () => void;
+  nearbyGiveTargetName?: string | null;
 }
 
 const STICK_RADIUS = 30;
@@ -325,6 +326,7 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
   onPeekSide,
   wallWriteMode = 'off',
   onCycleWallWrite,
+  nearbyGiveTargetName = null,
 }) => {
   const [knobOffset, setKnobOffset] = useState({ x: 0, y: 0 });
   const [stickActive, setStickActive] = useState(false);
@@ -659,10 +661,23 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
               stop(e);
               onDropSelected();
             }}
-            aria-label={strings.drop}
-            className="h-8 sm:h-9 px-2 rounded border border-[rgba(210,126,112,0.34)] bg-[rgba(48,18,16,0.5)] text-[#edd0ca] flex items-center justify-center cursor-pointer active:scale-95"
+            aria-label={nearbyGiveTargetName ? (language === 'ar' ? `أعطِ ${nearbyGiveTargetName}` : `Give ${nearbyGiveTargetName}`) : strings.drop}
+            className={`h-8 sm:h-9 px-2 rounded border flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition-colors ${
+              nearbyGiveTargetName
+                ? 'border-[rgba(74,222,128,0.82)] bg-[rgba(14,72,46,0.84)] text-[#d8ffe8] shadow-[0_0_12px_rgba(74,222,128,0.35)]'
+                : 'border-[rgba(210,126,112,0.34)] bg-[rgba(48,18,16,0.5)] text-[#edd0ca]'
+            }`}
           >
-            <Trash2 className="w-3.5 h-3.5" />
+            {nearbyGiveTargetName ? (
+              <>
+                <Hand className="w-3.5 h-3.5" />
+                <span className="text-[9px] font-bold whitespace-nowrap">
+                  {language === 'ar' ? 'أعطِ' : 'Give'}
+                </span>
+              </>
+            ) : (
+              <Trash2 className="w-3.5 h-3.5" />
+            )}
           </button>
         )}
 

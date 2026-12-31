@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Check, Copy, LogIn, Play, PlusCircle, Users, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Check, Copy, Crown, LogIn, Mic, MicOff, Play, PlusCircle, User, UserMinus, Users, X } from 'lucide-react';
 import { Language } from '../game/types';
 import { MAX_MP_PLAYERS, MultiplayerMember } from '../game/multiplayer';
 
@@ -13,12 +13,19 @@ interface MultiplayerModalProps {
   members: MultiplayerMember[];
   selfId: string;
   isHost: boolean;
+  defaultPlayerName: string;
+  micOn: boolean;
+  onToggleMic: () => void;
   onCreateRoom: (playerName: string) => void;
   onJoinRoom: (code: string, playerName: string) => void;
+  onKickMember: (memberId: string) => void;
   onStartGame: () => void;
   onLeave: () => void;
   onClose: () => void;
 }
+
+const SURVIVOR_LABELS_AR = ['سارة', 'مارك', 'ديفيد', 'دانيال', 'إيميلي'];
+const SURVIVOR_LABELS_EN = ['Sarah', 'Mark', 'David', 'Daniel', 'Emily'];
 
 export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
   language,
@@ -28,8 +35,12 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
   members,
   selfId,
   isHost,
+  defaultPlayerName,
+  micOn,
+  onToggleMic,
   onCreateRoom,
   onJoinRoom,
+  onKickMember,
   onStartGame,
   onLeave,
   onClose,
@@ -37,8 +48,14 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
   const isAr = language === 'ar';
   const [tab, setTab] = useState<'host' | 'join'>('host');
   const [joinCode, setJoinCode] = useState('');
-  const [playerName, setPlayerName] = useState('');
+  const [playerName, setPlayerName] = useState(defaultPlayerName);
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (defaultPlayerName && !playerName) {
+      setPlayerName(defaultPlayerName);
+    }
+  }, [defaultPlayerName, playerName]);
 
   const errorText = (code: string | null) => {
     if (!code) return null;
@@ -47,6 +64,8 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
       if (code === 'not_found') return 'تعذّر العثور على الغرفة. تأكد من الكود وأن المضيف متصل.';
       if (code === 'room_full') return 'الغرفة ممتلئة (الحد الأقصى 5 لاعبين).';
       if (code === 'host_left') return 'غادر المضيف الغرفة.';
+      if (code === 'kicked') return 'تمت إزالتك من الغرفة بواسطة المضيف.';
+      if (code === 'network_timeout') return 'انقطع الاتصال لمدة دقيقة — تم إخراجك للقائمة.';
       if (code === 'code_busy') return 'تعذّر حجز كود الغرفة، حاول مرة أخرى.';
       return 'حدث خطأ في الاتصال بالشبكة السحابية.';
     }
@@ -54,6 +73,8 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
     if (code === 'not_found') return 'Room not found. Check the code and ensure host is online.';
     if (code === 'room_full') return 'Room is full (max 5 players).';
     if (code === 'host_left') return 'The host left the room.';
+    if (code === 'kicked') return 'You were removed from the room by the host.';
+    if (code === 'network_timeout') return 'Disconnected for 1 min — returned to menu.';
     if (code === 'code_busy') return 'Room code unavailable, try again.';
     return 'Network connection error.';
   };
@@ -67,45 +88,78 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
 
   const inLobby = status === 'lobby' && roomCode.length === 3;
   const isBusy = status === 'creating' || status === 'joining';
+  const effectiveName = (playerName.trim() || defaultPlayerName.trim()).slice(0, 14);
+
+  // Build 5 PUBG-style squad slots (filled or waiting)
+  const squadSlots = Array.from({ length: MAX_MP_PLAYERS }, (_, idx) => {
+    const slotNum = idx + 1;
+    return members.find((m) => m.slot === slotNum) ?? null;
+  });
 
   return (
     <div
       dir={isAr ? 'rtl' : 'ltr'}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(5,5,5,0.88)] px-3 py-2"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(0,0,0,0.9)] px-3 py-2"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded border border-[rgba(156,214,196,0.28)] bg-[#0b1213] p-3.5 sm:p-5 [@media(max-height:460px)]:p-3 shadow-2xl max-h-[85vh] overflow-y-auto modal-scroll"
+        className={`w-full ${inLobby ? 'max-w-2xl' : 'max-w-md'} rounded border border-[rgba(156,214,196,0.28)] bg-[#0b1213] p-3.5 sm:p-5 [@media(max-height:460px)]:p-3 shadow-2xl max-h-[85dvh] overflow-y-auto modal-scroll`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="flex items-center justify-between pb-2.5 border-b border-[rgba(182,200,194,0.14)]">
           <div className="flex items-center gap-2 text-[#e8f4f0]">
             <Users className="w-5 h-5 text-[#6ad4ba]" />
-            <h2 className="text-lg font-bold">
-              {isAr ? 'لعب جماعي (2 - 5 لاعبين)' : 'Multiplayer (2 - 5 Players)'}
+            <h2 className="text-base sm:text-lg font-bold">
+              {inLobby
+                ? isAr
+                  ? 'ردهة الفريق (Squad Lobby)'
+                  : 'Squad Lobby'
+                : isAr
+                  ? 'لعب جماعي (2 - 5 لاعبين)'
+                  : 'Multiplayer (2 - 5 Players)'}
             </h2>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={isAr ? 'إغلاق' : 'Close'}
-            className="w-9 h-9 rounded flex items-center justify-center text-[#9fb2ac] hover:text-white cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            {inLobby && (
+              <button
+                type="button"
+                onClick={onToggleMic}
+                className={`h-8 px-2.5 rounded border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  micOn
+                    ? 'border-[rgba(126,240,206,0.7)] bg-[rgba(22,72,58,0.72)] text-[#eafff8]'
+                    : 'border-[rgba(182,200,194,0.24)] bg-[#0a1112] text-[#9fb2ac] hover:text-white'
+                }`}
+                aria-label={isAr ? 'المايك' : 'Mic'}
+              >
+                {micOn ? <Mic className="w-3.5 h-3.5 text-[#7ef0ce]" /> : <MicOff className="w-3.5 h-3.5" />}
+                <span>{micOn ? (isAr ? 'المايك مفتوح' : 'Mic ON') : isAr ? 'المايك' : 'Mic'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={isAr ? 'إغلاق' : 'Close'}
+              className="w-8 h-8 rounded flex items-center justify-center text-[#9fb2ac] hover:text-white cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
-        {/* Waiting Room Lobby View */}
+        {/* PUBG-Style Squad Lobby View */}
         {inLobby ? (
-          <div className="mt-4 space-y-4">
-            <div className="rounded border border-[rgba(106,212,186,0.34)] bg-[#071011] p-3.5 text-center">
-              <p className="text-xs text-[#9cbab2] mb-1">
-                {isAr ? 'كود الغرفة (شاركه مع أصدقائك)' : 'Room Code (share with friends)'}
-              </p>
-              <div className="flex items-center justify-center gap-3">
-                <span className="font-mono-num text-4xl font-bold tracking-[0.28em] text-[#eefaf6]">
+          <div className="mt-3.5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[rgba(106,212,186,0.34)] bg-[#071011] px-4 py-2.5">
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-[#9cbab2]">{isAr ? 'كود الغرفة:' : 'Room Code:'}</span>
+                <span className="font-mono-num text-2xl sm:text-3xl font-bold tracking-[0.22em] text-[#eefaf6]">
                   {roomCode}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="font-mono-num text-xs font-bold text-[#7ef0ce]">
+                  {members.length}/{MAX_MP_PLAYERS}
                 </span>
                 <button
                   type="button"
@@ -118,43 +172,85 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
               </div>
             </div>
 
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs text-[#a9c0b9]">
-                <span>{isAr ? 'اللاعبون المنضمون' : 'Joined Players'}</span>
-                <span className="font-mono-num font-semibold text-[#dff2ec]">
-                  {members.length} / {MAX_MP_PLAYERS}
-                </span>
-              </div>
-              <div className="space-y-1.5">
-                {members.map((m) => (
+            {/* 5 Character Squad Cards */}
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              {squadSlots.map((m, idx) => {
+                const slotNum = idx + 1;
+                const charLabel = isAr ? SURVIVOR_LABELS_AR[idx] : SURVIVOR_LABELS_EN[idx];
+                if (!m) {
+                  return (
+                    <div
+                      key={`empty_${slotNum}`}
+                      className="rounded-lg border border-dashed border-[rgba(182,200,194,0.18)] bg-[#070b0c] p-2.5 flex flex-col items-center justify-center min-h-[146px] text-center gap-1.5"
+                    >
+                      <div className="w-11 h-11 rounded-full border border-[rgba(182,200,194,0.16)] flex items-center justify-center text-[#3d4f4a]">
+                        <User className="w-5 h-5" />
+                      </div>
+                      <span className="text-[11px] font-medium text-[#546862]">
+                        {isAr ? `مكان ${slotNum}` : `Slot ${slotNum}`}
+                      </span>
+                      <span className="text-[10px] text-[#3d4f4a]">{charLabel}</span>
+                    </div>
+                  );
+                }
+
+                const canKick = isHost && !m.isHost && m.id !== selfId;
+                return (
                   <div
                     key={m.id}
-                    className="flex items-center justify-between px-3 py-2 rounded border border-[rgba(182,200,194,0.14)] bg-[#080e0f]"
+                    className="relative rounded-lg border bg-gradient-to-b from-[#111e1f] to-[#070d0e] p-2.5 flex flex-col items-center justify-between min-h-[146px] text-center"
+                    style={{ borderColor: `${m.color}88` }}
                   >
-                    <div className="flex items-center gap-2.5">
-                      <span
-                        className="w-3 h-3 rounded-full shrink-0"
-                        style={{ backgroundColor: m.color }}
-                      />
-                      <span className="text-sm font-semibold text-[#e6f0ec]">
+                    <div className="w-full flex items-center justify-between text-[10px]">
+                      <span className="font-mono-num font-bold" style={{ color: m.color }}>
+                        #{m.slot}
+                      </span>
+                      {m.isHost && <Crown className="w-3.5 h-3.5 text-[#f5c85b]" />}
+                    </div>
+
+                    {/* Stylized Survivor Character Pedestal */}
+                    <div className="flex flex-col items-center gap-1 my-1">
+                      <svg width="46" height="58" viewBox="0 0 46 58" fill="none" aria-hidden="true">
+                        <ellipse cx="23" cy="54" rx="14" ry="3.5" fill={m.color} fillOpacity="0.28" />
+                        <circle cx="23" cy="14" r="7.5" fill="#d9c6b4" stroke={m.color} strokeWidth="1.6" />
+                        <path d="M13 13 C13 6, 33 6, 33 13 C31 10, 15 10, 13 13 Z" fill="#1e2226" />
+                        <path d="M13 24 C13 21, 33 21, 33 24 L35 41 L11 41 Z" fill={m.color} fillOpacity="0.82" stroke="#111" strokeWidth="1.2" />
+                        <rect x="15" y="40" width="6.5" height="13" rx="2" fill="#1e2529" />
+                        <rect x="24.5" y="40" width="6.5" height="13" rx="2" fill="#1e2529" />
+                      </svg>
+                      <span className="text-xs font-bold text-[#eef6f3] max-w-full truncate px-1">
                         {m.name}
-                        {m.id === selfId ? (isAr ? ' (أنت)' : ' (You)') : ''}
+                      </span>
+                      <span className="text-[10px] text-[#8ba59e]">
+                        {m.id === selfId ? (isAr ? `${charLabel} (أنت)` : `${charLabel} (You)`) : charLabel}
                       </span>
                     </div>
-                    <span className="text-[11px] font-medium text-[#8ba59e]">
-                      {m.isHost ? (isAr ? 'المضيف' : 'Host') : isAr ? `لاعب ${m.slot}` : `Player ${m.slot}`}
-                    </span>
+
+                    {canKick ? (
+                      <button
+                        type="button"
+                        onClick={() => onKickMember(m.id)}
+                        className="mt-1 w-full h-7 rounded border border-[rgba(232,96,86,0.52)] bg-[rgba(56,16,16,0.72)] hover:bg-[rgba(88,24,24,0.85)] text-[#ffbdb8] text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                      >
+                        <UserMinus className="w-3 h-3 shrink-0" />
+                        <span>{isAr ? 'إزالة اللاعب' : 'Remove'}</span>
+                      </button>
+                    ) : (
+                      <span className="mt-1 text-[10px] font-semibold text-[#78928b]">
+                        {m.isHost ? (isAr ? 'المضيف' : 'Host') : isAr ? 'جاهز' : 'Ready'}
+                      </span>
+                    )}
                   </div>
-                ))}
-              </div>
+                );
+              })}
             </div>
 
-            <div className="flex items-center gap-2.5 pt-2">
+            <div className="flex items-center gap-2.5 pt-1">
               {isHost ? (
                 <button
                   type="button"
                   onClick={onStartGame}
-                  className="flex-1 h-11 rounded border border-[rgba(128,232,196,0.62)] bg-[rgba(38,112,92,0.5)] hover:bg-[rgba(48,136,112,0.66)] text-[#f2fff9] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                  className="flex-1 h-11 rounded border border-[rgba(128,232,196,0.62)] bg-[rgba(38,112,92,0.58)] hover:bg-[rgba(48,136,112,0.72)] text-[#f2fff9] font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Play className="w-4 h-4" />
                   {isAr ? 'بدء اللعب للجميع' : 'Start for Everyone'}
@@ -175,10 +271,10 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
           </div>
         ) : (
           <div className="mt-4 space-y-4">
-            {/* Optional Player Name */}
+            {/* Mandatory Player Name (pre-filled from entry gate) */}
             <div className="space-y-1">
               <label className="text-xs text-[#aac0b9] block">
-                {isAr ? 'اسمك (اختياري)' : 'Display Name (optional)'}
+                {isAr ? 'اسم اللاعب' : 'Player Name'}
               </label>
               <input
                 type="text"
@@ -227,8 +323,8 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
                 </p>
                 <button
                   type="button"
-                  disabled={isBusy}
-                  onClick={() => onCreateRoom(playerName)}
+                  disabled={isBusy || !effectiveName}
+                  onClick={() => onCreateRoom(effectiveName)}
                   className="w-full h-11 rounded border border-[rgba(128,232,196,0.58)] bg-[rgba(34,98,82,0.5)] hover:bg-[rgba(44,124,104,0.65)] disabled:opacity-50 text-[#f2fff9] font-bold text-sm cursor-pointer"
                 >
                   {isBusy
@@ -258,8 +354,8 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
                 </div>
                 <button
                   type="button"
-                  disabled={isBusy || joinCode.length !== 3}
-                  onClick={() => onJoinRoom(joinCode, playerName)}
+                  disabled={isBusy || joinCode.length !== 3 || !effectiveName}
+                  onClick={() => onJoinRoom(joinCode, effectiveName)}
                   className="w-full h-11 rounded border border-[rgba(128,232,196,0.58)] bg-[rgba(34,98,82,0.5)] hover:bg-[rgba(44,124,104,0.65)] disabled:opacity-40 text-[#f2fff9] font-bold text-sm cursor-pointer"
                 >
                   {isBusy

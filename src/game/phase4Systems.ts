@@ -431,7 +431,7 @@ export function createElevatorFuelGen(): {
   return { group, hitMesh, ledMat };
 }
 
-export function createCandleRig(x: number, y: number, z: number): {
+export function createCandleRig(x: number, y: number, z: number, wallMounted = false): {
   group: THREE.Group;
   flame: THREE.Mesh;
   light: THREE.PointLight;
@@ -441,35 +441,47 @@ export function createCandleRig(x: number, y: number, z: number): {
   const group = new THREE.Group();
   group.position.set(x, y, z);
 
+  const brassMat = new THREE.MeshStandardMaterial({ color: 0x6e5132, roughness: 0.5, metalness: 0.72 });
+  if (wallMounted) {
+    // Wall sconce shelf bracket so candle NEVER floats or touches the floor
+    const bracket = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.04, 0.12, 8), brassMat);
+    bracket.position.y = -0.06;
+    group.add(bracket);
+    const lip = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.03, 0.18), brassMat);
+    lip.position.set(0, -0.012, -0.02);
+    group.add(lip);
+  }
+
   const saucer = new THREE.Mesh(
     new THREE.CylinderGeometry(0.11, 0.08, 0.025, 10),
-    new THREE.MeshStandardMaterial({ color: 0x5c4b32, roughness: 0.6, metalness: 0.6 })
+    brassMat,
   );
   group.add(saucer);
 
   const wax = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.042, 0.048, 0.19, 10),
-    new THREE.MeshStandardMaterial({ color: 0xded2b8, roughness: 0.85 })
+    new THREE.CylinderGeometry(0.044, 0.05, 0.21, 10),
+    new THREE.MeshStandardMaterial({ color: 0xe6d6b5, roughness: 0.82 }),
   );
-  wax.position.y = 0.1;
+  wax.position.y = 0.11;
   group.add(wax);
 
   const flame = new THREE.Mesh(
-    new THREE.ConeGeometry(0.024, 0.075, 6),
-    new THREE.MeshBasicMaterial({ color: 0xffb347 })
+    new THREE.ConeGeometry(0.028, 0.095, 7),
+    new THREE.MeshBasicMaterial({ color: 0xff7b1f }),
   );
-  flame.position.y = 0.235;
+  flame.position.y = 0.26;
   flame.visible = false;
   group.add(flame);
 
-  const light = new THREE.PointLight(0xffa44a, 0, 7.5, 1.8);
-  light.position.y = 0.3;
+  // Strong warm orange-reddish candlelight covering 4.5m radius (castShadow=false for 60 FPS)
+  const light = new THREE.PointLight(0xff6b1a, 0, 4.5, 1.55);
+  light.position.y = 0.34;
   light.castShadow = false;
   group.add(light);
 
   const hitMesh = new THREE.Mesh(
-    new THREE.BoxGeometry(0.42, 0.52, 0.42),
-    new THREE.MeshBasicMaterial({ visible: false })
+    new THREE.BoxGeometry(0.46, 0.56, 0.46),
+    new THREE.MeshBasicMaterial({ visible: false }),
   );
   hitMesh.position.y = 0.22;
   group.add(hitMesh);
