@@ -97,7 +97,7 @@ export interface ScorpionRecord {
 export interface HideSpotRecord {
   id: string;
   floorIdx: number;
-  kind: 'cabinet' | 'bed';
+  kind: 'cabinet' | 'bed' | 'pillar';
   x: number;
   z: number;
   y: number;
@@ -302,6 +302,121 @@ export function buildBasementAndCourtyard(
     basementGroup.add(rack);
     collisions.addCenterSize(`b_rack_${sx}`, sx, 13.9, 1.7, 0.65, true, BASEMENT_FLOOR_IDX);
   }
+
+  // 4 EXPLICIT BASEMENT B1 HIDING SPOTS (Ghoul stops chasing & walks away when hidden!)
+  const hideHitMat = new THREE.MeshBasicMaterial({ visible: false });
+  const registerB1Hide = (
+    id: string,
+    x: number,
+    z: number,
+    y: number,
+    exitX: number,
+    exitZ: number,
+    lookYaw: number,
+    labelAr: string,
+    labelEn: string,
+  ) => {
+    const hitMesh = new THREE.Mesh(new THREE.BoxGeometry(1.55, 1.7, 1.55), hideHitMat);
+    hitMesh.position.set(x, 0.85, z);
+    basementGroup.add(hitMesh);
+    hideSpots.push({
+      id,
+      floorIdx: BASEMENT_FLOOR_IDX,
+      kind: 'pillar',
+      x,
+      z,
+      y,
+      exitX,
+      exitZ,
+      lookYaw,
+      hitMesh,
+      labelAr,
+      labelEn,
+    });
+  };
+
+  // Spot 1: Behind wide concrete pillar (-14.0, 2.5)
+  registerB1Hide(
+    'hide_b1_pillar_1',
+    -14.0, 1.45, 0.92,
+    -14.0, 0.45, Math.PI,
+    'الاختباء خلف العمود الخرساني',
+    'Hide Behind Concrete Pillar',
+  );
+
+  // Spot 2: Behind wide concrete pillar (-4.0, 8.8)
+  registerB1Hide(
+    'hide_b1_pillar_2',
+    -4.0, 9.85, 0.92,
+    -4.0, 10.95, 0,
+    'الاختباء خلف العمود الخرساني',
+    'Hide Behind Concrete Pillar',
+  );
+
+  // Spot 3: Behind closed metal crates (8.5, 11.4)
+  const crateGroup = new THREE.Group();
+  const crateMat = new THREE.MeshStandardMaterial({ color: 0x3b484c, roughness: 0.58, metalness: 0.62 });
+  const crateTrimMat = new THREE.MeshStandardMaterial({ color: 0x1e2528, roughness: 0.65, metalness: 0.72 });
+  const crateA = new THREE.Mesh(new THREE.BoxGeometry(1.45, 1.25, 1.1), crateMat);
+  crateA.position.set(0, 0.625, 0);
+  crateGroup.add(crateA);
+  const crateB = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.95, 0.95), crateMat);
+  crateB.position.set(1.22, 0.475, 0.12);
+  crateGroup.add(crateB);
+  const crateBand = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.12, 1.14), crateTrimMat);
+  crateBand.position.set(0, 0.625, 0);
+  crateGroup.add(crateBand);
+  crateGroup.position.set(8.5, 0, 11.0);
+  basementGroup.add(crateGroup);
+  collisions.addCenterSize('b1_metal_crates', 9.0, 11.0, 2.75, 1.15, true, BASEMENT_FLOOR_IDX);
+  registerB1Hide(
+    'hide_b1_crates',
+    8.5, 12.15, 0.85,
+    8.5, 12.85, Math.PI,
+    'الاختباء خلف الصناديق المعدنية',
+    'Hide Behind Metal Crates',
+  );
+
+  // Spot 4: Under an abandoned utility truck (-10.5, 10.2) with elevated chassis clearance
+  const truckGroup = new THREE.Group();
+  const truckBodyMat = new THREE.MeshStandardMaterial({ color: 0x4b463d, roughness: 0.82, metalness: 0.25 });
+  const truckChassisMat = new THREE.MeshStandardMaterial({ color: 0x1d2022, roughness: 0.78, metalness: 0.55 });
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x121314, roughness: 0.95 });
+  // Elevated cargo bed (clearance y = 0.68m underneath for crouching player hiding)
+  const cargoBed = new THREE.Mesh(new THREE.BoxGeometry(4.2, 1.65, 2.05), truckBodyMat);
+  cargoBed.position.set(0.55, 1.52, 0);
+  truckGroup.add(cargoBed);
+  const truckCab = new THREE.Mesh(new THREE.BoxGeometry(1.65, 1.42, 1.98), truckBodyMat);
+  truckCab.position.set(-2.25, 1.38, 0);
+  truckGroup.add(truckCab);
+  const cabGlass = new THREE.Mesh(
+    new THREE.BoxGeometry(0.06, 0.58, 1.65),
+    new THREE.MeshStandardMaterial({ color: 0x16242c, roughness: 0.18, metalness: 0.78 }),
+  );
+  cabGlass.position.set(-3.08, 1.62, 0);
+  truckGroup.add(cabGlass);
+  const chassisRail = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.18, 1.55), truckChassisMat);
+  chassisRail.position.set(-0.35, 0.68, 0);
+  truckGroup.add(chassisRail);
+  const wheelGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.28, 12);
+  wheelGeo.rotateX(Math.PI / 2);
+  for (const wx of [-2.2, 1.4]) {
+    for (const wz of [-0.95, 0.95]) {
+      const wheel = new THREE.Mesh(wheelGeo, tireMat);
+      wheel.position.set(wx, 0.42, wz);
+      truckGroup.add(wheel);
+    }
+  }
+  truckGroup.position.set(-10.5, 0, 10.2);
+  basementGroup.add(truckGroup);
+  collisions.addCenterSize('b1_abandoned_truck', -10.8, 10.2, 5.4, 2.0, true, BASEMENT_FLOOR_IDX);
+  registerB1Hide(
+    'hide_b1_truck',
+    -10.2, 10.2, 0.34,
+    -10.2, 11.75, Math.PI * 0.5,
+    'الاختباء تحت الشاحنة المهجورة',
+    'Hide Under Abandoned Truck',
+  );
 
   // GENERATOR UNIT (far West-South alcove: x=-19.5, z=11.0)
   const gen = createGeneratorUnit(palette);

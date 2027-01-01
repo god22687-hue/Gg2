@@ -7,7 +7,7 @@ let lastTouchY = 0;
 
 function isEditableOrRange(el: HTMLElement | null): boolean {
   if (!el) return false;
-  return Boolean(el.closest('input, textarea, select, button, label, a, [data-allow-touch]'));
+  return Boolean(el.closest('input, textarea, select, button, label, a, [data-allow-touch], [data-hud-drag]'));
 }
 
 function getScrollHost(el: HTMLElement | null): HTMLElement | null {

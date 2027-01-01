@@ -24,6 +24,17 @@ export interface RooftopBuildResult {
   statueGroup: THREE.Group;
   statueDebris: THREE.Group;
   statueRockChunks: THREE.Mesh[];
+  statueCrackMat: THREE.MeshStandardMaterial;
+  statueFallingInst: THREE.InstancedMesh;
+  statueFallingState: {
+    pos: THREE.Vector3[];
+    vel: THREE.Vector3[];
+    rot: THREE.Euler[];
+    rotVel: THREE.Vector3[];
+    baseScale: number[];
+    active: boolean;
+    elapsed: number;
+  };
   shedCenter: { x: number; z: number };
   dispose: () => void;
 }
@@ -688,6 +699,9 @@ export function buildRooftopArena(scene: THREE.Scene, collisions: CollisionWorld
     statueGroup: statue.statueGroup,
     statueDebris: statue.statueDebris,
     statueRockChunks: statue.rockChunks,
+    statueCrackMat: statue.crackMat,
+    statueFallingInst: statue.fallingInst,
+    statueFallingState: statue.fallingState,
     shedCenter: { x: -8.2, z: -0.3 },
     dispose: () => {
       statue.dispose();
@@ -697,10 +711,73 @@ export function buildRooftopArena(scene: THREE.Scene, collisions: CollisionWorld
   };
 }
 
+export function resetStatueShatter(rooftop: RooftopBuildResult): void {
+  rooftop.statueGroup.visible = true;
+  rooftop.statueDebris.visible = false;
+  rooftop.statueCrackMat.emissiveIntensity = 0.0;
+  rooftop.statueCrackMat.opacity = 0.0;
+  rooftop.statueFallingInst.visible = false;
+  rooftop.statueFallingState.active = false;
+  rooftop.statueFallingState.elapsed = 0;
+  for (const ch of rooftop.statueRockChunks) {
+    const bp = ch.userData.basePos as THREE.Vector3;
+    ch.position.copy(bp);
+    ch.rotation.set(0.4, 0.7, 0.2);
+  }
+}
+
+export function triggerStatueShatterBurst(rooftop: RooftopBuildResult): void {
+  const st = rooftop.statueFallingState;
+  st.active = true;
+  st.elapsed = 0;
+  rooftop.statueFallingInst.visible = true;
+  for (let i = 0; i < st.pos.length; i++) {
+    const a = (i / st.pos.length) * Math.PI * 2 + (i % 5) * 0.22;
+    const r = 0.24 + (i % 4) * 0.14;
+    const y = 0.95 + (i % 6) * 0.26;
+    st.pos[i].set(Math.cos(a) * r, y, Math.sin(a) * r);
+    const outSpd = 1.6 + (i % 5) * 0.55;
+    st.vel[i].set(Math.cos(a) * outSpd, 1.4 + (i % 4) * 0.95, Math.sin(a) * outSpd);
+    st.rot[i].set(i * 0.5, i * 0.9, i * 0.4);
+    st.rotVel[i].set((i % 3 - 1) * 5.2, 4.1 + (i % 2) * 3.0, (i % 5 - 2) * 2.8);
+  }
+}
+
+export function stepStatueShatterPhysics(rooftop: RooftopBuildResult, dt: number): void {
+  const st = rooftop.statueFallingState;
+  if (!st.active) return;
+  st.elapsed += dt;
+  const g = 24.0;
+  for (let i = 0; i < st.pos.length; i++) {
+    st.vel[i].y -= g * dt;
+    st.pos[i].addScaledVector(st.vel[i], dt);
+    st.rot[i].x += st.rotVel[i].x * dt;
+    st.rot[i].y += st.rotVel[i].y * dt;
+    st.rot[i].z += st.rotVel[i].z * dt;
+    const minY = 0.12 * st.baseScale[i];
+    if (st.pos[i].y < minY) {
+      st.pos[i].y = minY;
+      st.vel[i].y = -st.vel[i].y * 0.34;
+      st.vel[i].x *= 0.72;
+      st.vel[i].z *= 0.72;
+      st.rotVel[i].multiplyScalar(0.68);
+    }
+    _instDummy.position.copy(st.pos[i]);
+    _instDummy.rotation.copy(st.rot[i]);
+    _instDummy.scale.setScalar(st.baseScale[i]);
+    _instDummy.updateMatrix();
+    rooftop.statueFallingInst.setMatrixAt(i, _instDummy.matrix);
+  }
+  rooftop.statueFallingInst.instanceMatrix.needsUpdate = true;
+}
+
 function createRooftopStatue(): {
   statueGroup: THREE.Group;
   statueDebris: THREE.Group;
   rockChunks: THREE.Mesh[];
+  crackMat: THREE.MeshStandardMaterial;
+  fallingInst: THREE.InstancedMesh;
+  fallingState: RooftopBuildResult['statueFallingState'];
   dispose: () => void;
 } {
   const statueGroup = new THREE.Group();
@@ -714,6 +791,14 @@ function createRooftopStatue(): {
     emissive: 0x2a5070,
     emissiveIntensity: 1.1,
     roughness: 0.38,
+  });
+  const crackMat = new THREE.MeshStandardMaterial({
+    color: 0xc2f0ff,
+    emissive: 0x4ec8ff,
+    emissiveIntensity: 0.0,
+    transparent: true,
+    opacity: 0.0,
+    roughness: 0.2,
   });
 
   const baseGeo = new THREE.BoxGeometry(1.72, 0.44, 1.72);
@@ -785,6 +870,47 @@ function createRooftopStatue(): {
     rockChunks.push(ch);
   }
 
+  // Glowing fracture seam lines across the statue chest & shoulders (ignite during 16.0–17.5s shatter!)
+  const crackGeo = new THREE.BoxGeometry(0.05, 0.72, 0.62);
+  for (let i = 0; i < 6; i++) {
+    const seam = new THREE.Mesh(crackGeo, crackMat);
+    seam.position.set((i % 2 === 0 ? -1 : 1) * (0.08 + i * 0.045), 1.38 + (i % 3) * 0.34, 0.04);
+    seam.rotation.z = (i % 2 === 0 ? 1 : -1) * (0.35 + i * 0.12);
+    seam.rotation.y = (i - 2.5) * 0.4;
+    seam.userData.preserveOnGlb = true;
+    statueGroup.add(seam);
+  }
+
+  // Animated InstancedMesh falling stone debris (36 chunks, real gravity -24 m/s^2!)
+  const FALL_COUNT = 36;
+  const fallingInst = new THREE.InstancedMesh(chunkGeo, stoneMat, FALL_COUNT);
+  fallingInst.frustumCulled = false;
+  fallingInst.visible = false;
+  const pos: THREE.Vector3[] = [];
+  const vel: THREE.Vector3[] = [];
+  const rot: THREE.Euler[] = [];
+  const rotVel: THREE.Vector3[] = [];
+  const baseScale: number[] = [];
+  for (let i = 0; i < FALL_COUNT; i++) {
+    pos.push(new THREE.Vector3(0, -100, 0));
+    vel.push(new THREE.Vector3());
+    rot.push(new THREE.Euler());
+    rotVel.push(new THREE.Vector3());
+    const sc = 0.48 + (i % 4) * 0.22;
+    baseScale.push(sc);
+    _instDummy.position.set(0, -100, 0);
+    _instDummy.scale.setScalar(sc);
+    _instDummy.updateMatrix();
+    fallingInst.setMatrixAt(i, _instDummy.matrix);
+  }
+  fallingInst.instanceMatrix.needsUpdate = true;
+  // Mount falling debris on statueDebris parent (position synced via group)
+  const fallingWrapper = new THREE.Group();
+  fallingWrapper.position.set(-14.5, 4.0, 7.2);
+  fallingInst.position.set(0, 0, 0);
+  statueDebris.add(fallingInst);
+  void fallingWrapper;
+
   // Pooled shattered debris chunks (shown permanently after timer hits!)
   const debrisInst = new THREE.InstancedMesh(chunkGeo, stoneMat, 22);
   for (let i = 0; i < 22; i++) {
@@ -804,17 +930,21 @@ function createRooftopStatue(): {
   brokenBase.position.y = 0.22;
   statueDebris.add(brokenBase);
 
-  geos.push(baseGeo, plinthGeo, runeGeo, torsoGeo, headGeo, socketGeo, armGeo, legGeo, chunkGeo);
+  geos.push(baseGeo, plinthGeo, runeGeo, torsoGeo, headGeo, socketGeo, armGeo, legGeo, chunkGeo, crackGeo);
 
   return {
     statueGroup,
     statueDebris,
     rockChunks,
+    crackMat,
+    fallingInst,
+    fallingState: { pos, vel, rot, rotVel, baseScale, active: false, elapsed: 0 },
     dispose: () => {
       for (const g of geos) g.dispose();
       stoneMat.dispose();
       darkMat.dispose();
       runeMat.dispose();
+      crackMat.dispose();
     },
   };
 }

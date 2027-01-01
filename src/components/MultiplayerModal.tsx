@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Check, Copy, Crown, LogIn, Mic, MicOff, Play, PlusCircle, User, UserMinus, Users, X } from 'lucide-react';
 import { Language } from '../game/types';
 import { MAX_MP_PLAYERS, MultiplayerMember } from '../game/multiplayer';
+import { DraggableScrollArea } from './DraggableScrollArea';
 
 export type MultiplayerStatus = 'idle' | 'creating' | 'joining' | 'lobby' | 'playing' | 'error';
 
@@ -102,8 +103,11 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
       className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(0,0,0,0.9)] px-3 py-2"
       onClick={onClose}
     >
-      <div
-        className={`w-full ${inLobby ? 'max-w-2xl' : 'max-w-md'} rounded border border-[rgba(156,214,196,0.28)] bg-[#0b1213] p-3.5 sm:p-5 [@media(max-height:460px)]:p-3 shadow-2xl max-h-[85dvh] overflow-y-auto modal-scroll`}
+      <DraggableScrollArea
+        dir={isAr ? 'rtl' : 'ltr'}
+        maxHeightClassName="max-h-[85dvh]"
+        className={`w-full ${inLobby ? 'max-w-2xl' : 'max-w-md'} rounded border border-[rgba(156,214,196,0.28)] bg-[#0b1213] shadow-2xl`}
+        contentClassName="p-3.5 sm:p-5 [@media(max-height:460px)]:p-3"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -376,7 +380,7 @@ export const MultiplayerModal: React.FC<MultiplayerModalProps> = ({
             )}
           </div>
         )}
-      </div>
+      </DraggableScrollArea>
     </div>
   );
 };

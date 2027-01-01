@@ -15,10 +15,13 @@ import {
   LocaleStrings,
   MoveKeyBindings,
   OrientationMode,
+  PhysicsQualityLevel,
   SurvivalStats,
   TargetFps,
 } from '../game/types';
 import { computePlayerTitle } from '../game/phase5Systems';
+import { PHYSICS_PRESETS } from '../config/realisticPhysics';
+import { DraggableScrollArea } from './DraggableScrollArea';
 
 /* === CINEMATIC ARABIC RTL MAIN MENU OVER LIVE 3D CORRIDOR === */
 export const MainMenuOverlay: React.FC<{
@@ -50,7 +53,7 @@ export const MainMenuOverlay: React.FC<{
 }) => (
   <div
     dir={language === 'ar' ? 'rtl' : 'ltr'}
-    className="fixed inset-0 z-30 flex flex-col justify-between px-4 py-3 sm:px-10 sm:py-5 [@media(orientation:landscape)]:py-2 bg-gradient-to-b from-[rgba(0,0,0,0.72)] via-[rgba(0,0,0,0.2)] to-[rgba(0,0,0,0.88)] overflow-y-auto modal-scroll"
+    className="fixed inset-0 z-30 flex flex-col justify-between px-3 py-2.5 sm:px-10 sm:py-5 [@media(orientation:landscape)]:py-2 bg-gradient-to-b from-[rgba(0,0,0,0.72)] via-[rgba(0,0,0,0.2)] to-[rgba(0,0,0,0.88)] overflow-hidden"
     style={{ maxHeight: '100dvh' }}
   >
     <div className="flex justify-end shrink-0">
@@ -64,7 +67,12 @@ export const MainMenuOverlay: React.FC<{
       </button>
     </div>
 
-    <div className="flex flex-col items-center text-center my-auto py-1 max-h-[85vh] overflow-y-auto modal-scroll w-full">
+    <DraggableScrollArea
+      dir={language === 'ar' ? 'rtl' : 'ltr'}
+      maxHeightClassName="max-h-[82dvh]"
+      className="my-auto w-full"
+      contentClassName="flex flex-col items-center text-center py-1 px-1 w-full"
+    >
       <h1 className="font-display text-3xl sm:text-6xl [@media(max-height:460px)]:text-3xl font-bold text-[#eef4f1] leading-tight drop-shadow-[0_10px_35px_rgba(0,0,0,0.95)] text-balance">
         {strings.titleAr}
       </h1>
@@ -144,7 +152,7 @@ export const MainMenuOverlay: React.FC<{
           </button>
         )}
       </div>
-    </div>
+    </DraggableScrollArea>
 
     <div className="text-center text-[10px] sm:text-xs text-[#7d918b] shrink-0 pt-1">
       {strings.controlsDesktopHint}
@@ -206,8 +214,11 @@ export const SettingsModal: React.FC<{
     className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(3,6,7,0.84)] px-4"
     onClick={onClose}
   >
-    <div
-      className="w-full max-w-md rounded border border-[rgba(182,200,194,0.24)] bg-[#0c1314]/95 p-3.5 sm:p-5 [@media(max-height:460px)]:p-3 shadow-2xl max-h-[85vh] overflow-y-auto modal-scroll"
+    <DraggableScrollArea
+      dir={settings.language === 'ar' ? 'rtl' : 'ltr'}
+      maxHeightClassName="max-h-[85dvh]"
+      className="w-full max-w-md rounded border border-[rgba(182,200,194,0.24)] bg-[#0c1314]/95 shadow-2xl"
+      contentClassName="p-3.5 sm:p-5 [@media(max-height:460px)]:p-3"
       onClick={(e) => e.stopPropagation()}
     >
       <div className="flex items-center justify-between pb-3 border-b border-[rgba(182,200,194,0.12)]">
@@ -484,6 +495,47 @@ export const SettingsModal: React.FC<{
           </div>
         </div>
 
+        {/* Physics & Effects Quality Level (Good / Excellent / Legendary) */}
+        <div className="space-y-1.5 pt-2 border-t border-[rgba(182,200,194,0.14)]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-bold text-[#e6f5f0]">
+              {settings.language === 'ar' ? 'مستوى الفيزياء والتأثيرات' : 'Physics & Effects Level'}
+            </span>
+            <span className="text-[11px] font-bold text-[#7ef0ce]">
+              {settings.language === 'ar'
+                ? PHYSICS_PRESETS[settings.physicsLevel].labelAr
+                : PHYSICS_PRESETS[settings.physicsLevel].labelEn}
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {(['good', 'excellent', 'legendary'] as PhysicsQualityLevel[]).map((lvl) => {
+              const active = settings.physicsLevel === lvl;
+              const preset = PHYSICS_PRESETS[lvl];
+              return (
+                <button
+                  key={lvl}
+                  type="button"
+                  onClick={() => onChange({ physicsLevel: lvl })}
+                  className={`h-9 rounded border text-xs font-bold transition-colors whitespace-nowrap px-2 cursor-pointer ${
+                    active
+                      ? lvl === 'legendary'
+                        ? 'border-[rgba(192,132,252,0.85)] bg-[rgba(76,29,149,0.58)] text-[#faf5ff]'
+                        : 'border-[rgba(126,240,206,0.75)] bg-[rgba(22,68,56,0.68)] text-[#eafff8]'
+                      : 'border-[rgba(182,200,194,0.18)] bg-[#080d0e] text-[#8ea09a] hover:text-[#d6e2de]'
+                  }`}
+                >
+                  {settings.language === 'ar' ? preset.labelAr : preset.labelEn}
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-[11px] leading-snug text-[#8fa7a0]">
+            {settings.language === 'ar'
+              ? PHYSICS_PRESETS[settings.physicsLevel].descAr
+              : PHYSICS_PRESETS[settings.physicsLevel].descEn}
+          </p>
+        </div>
+
         <div className="flex items-center justify-between gap-4 pt-1">
           <span className="text-sm text-[#c8d6d1]">{strings.touchLabel}</span>
           <button
@@ -697,7 +749,7 @@ export const SettingsModal: React.FC<{
       >
         {strings.close}
       </button>
-    </div>
+    </DraggableScrollArea>
   </div>
   );
 };
@@ -713,8 +765,11 @@ export const ControlsModal: React.FC<{
     className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(3,6,7,0.84)] px-4"
     onClick={onClose}
   >
-    <div
-      className="w-full max-w-md rounded border border-[rgba(182,200,194,0.24)] bg-[#0c1314] p-6 shadow-2xl max-h-[88vh] overflow-y-auto modal-scroll"
+    <DraggableScrollArea
+      dir={language === 'ar' ? 'rtl' : 'ltr'}
+      maxHeightClassName="max-h-[88dvh]"
+      className="w-full max-w-md rounded border border-[rgba(182,200,194,0.24)] bg-[#0c1314] shadow-2xl"
+      contentClassName="p-6"
       onClick={(e) => e.stopPropagation()}
     >
       <div className="flex items-center justify-between pb-3 border-b border-[rgba(182,200,194,0.12)]">
@@ -754,7 +809,7 @@ export const ControlsModal: React.FC<{
       >
         {strings.close}
       </button>
-    </div>
+    </DraggableScrollArea>
   </div>
 );
 
@@ -793,8 +848,11 @@ export const ControlModeModal: React.FC<{
       className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(3,6,7,0.86)] px-4"
       onClick={onClose}
     >
-      <div
-        className="w-full max-w-md rounded border border-[rgba(164,214,198,0.28)] bg-[#0b1313] p-5 shadow-2xl max-h-[88vh] overflow-y-auto modal-scroll"
+      <DraggableScrollArea
+        dir={language === 'ar' ? 'rtl' : 'ltr'}
+        maxHeightClassName="max-h-[88dvh]"
+        className="w-full max-w-md rounded border border-[rgba(164,214,198,0.28)] bg-[#0b1313] shadow-2xl"
+        contentClassName="p-5"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between pb-3 border-b border-[rgba(182,200,194,0.12)]">
@@ -848,7 +906,7 @@ export const ControlModeModal: React.FC<{
         >
           {strings.close}
         </button>
-      </div>
+      </DraggableScrollArea>
     </div>
   );
 };
@@ -951,8 +1009,11 @@ export const NoteReaderModal: React.FC<{
     >
       <X className="w-6 h-6" />
     </button>
-    <div
-      className="w-full max-w-lg rounded border border-[#6e6a5c] bg-[#cbc4b2] text-[#1f2422] p-5 sm:p-6 shadow-2xl max-h-[82vh] overflow-y-auto modal-scroll mt-8"
+    <DraggableScrollArea
+      dir={language === 'ar' ? 'rtl' : 'ltr'}
+      maxHeightClassName="max-h-[82dvh]"
+      className="w-full max-w-lg rounded border border-[#6e6a5c] bg-[#cbc4b2] text-[#1f2422] shadow-2xl mt-8"
+      contentClassName="p-5 sm:p-6"
       onClick={(e) => e.stopPropagation()}
     >
       <div className="border-b border-[#8c8472] pb-2.5 mb-3.5">
@@ -974,7 +1035,7 @@ export const NoteReaderModal: React.FC<{
           {strings.close}
         </button>
       </div>
-    </div>
+    </DraggableScrollArea>
   </div>
 );
 
@@ -1001,8 +1062,11 @@ export const CodeNoteModal: React.FC<{
     >
       <X className="w-6 h-6" />
     </button>
-    <div
-      className="w-full max-w-xs rounded border border-[#6e6a5c] bg-[#cbc4b2] text-[#1f2422] p-5 sm:p-6 text-center shadow-2xl max-h-[82vh] overflow-y-auto modal-scroll mt-8"
+    <DraggableScrollArea
+      dir={language === 'ar' ? 'rtl' : 'ltr'}
+      maxHeightClassName="max-h-[82dvh]"
+      className="w-full max-w-xs rounded border border-[#6e6a5c] bg-[#cbc4b2] text-[#1f2422] text-center shadow-2xl mt-8"
+      contentClassName="p-5 sm:p-6"
       onClick={(e) => e.stopPropagation()}
     >
       <h2 className="font-display text-xl font-bold mb-2">
@@ -1021,7 +1085,7 @@ export const CodeNoteModal: React.FC<{
       >
         {strings.close}
       </button>
-    </div>
+    </DraggableScrollArea>
   </div>
 );
 

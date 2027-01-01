@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { PHYSICS_CONFIG, PHYSICS_PRESETS, PhysicsQualityLevel } from '../config/realisticPhysics';
 
 let _cachedGradientMap: THREE.DataTexture | null = null;
 let _cachedOutlineMat: THREE.MeshBasicMaterial | null = null;
@@ -147,10 +148,13 @@ export function getGroundCrackTexture(): THREE.CanvasTexture {
 }
 
 interface ActiveCrack {
-  mesh: THREE.Mesh;
+  group: THREE.Group;
+  decal: THREE.Mesh;
+  shards: THREE.Mesh[];
   age: number;
   life: number;
   baseScale: number;
+  reliefHeight: number;
   mat: THREE.MeshBasicMaterial;
 }
 
@@ -172,17 +176,27 @@ interface ActiveParticle {
 
 /**
  * Pooled, zero-GC Anime Combat FX system:
- * - Dynamic Ground Impact Crack Decals
- * - Flying dust & spark bursts
+ * - Dynamic 3D Relief Ground Impact Cracks (decal + raised shaded concrete fracture rims)
+ * - Flying dust & spark bursts (gravity-aware)
  * - Anime cel-shaded fire / purple shockwave & smoke plumes
+ * - Scales dynamically with PhysicsQualityLevel ('good' | 'excellent' | 'legendary') and FPS relief
  */
 export class GroundCrackAndFireFX {
   readonly group = new THREE.Group();
   private cracks: ActiveCrack[] = [];
-  private crackPool: THREE.Mesh[] = [];
+  private crackPool: ActiveCrack[] = [];
   private crackGeo = new THREE.PlaneGeometry(1, 1);
+  private shardGeo = new THREE.BoxGeometry(0.28, 0.08, 0.14);
+  private shardMat = new THREE.MeshStandardMaterial({
+    color: 0x3b4046,
+    roughness: 0.92,
+    metalness: 0.08,
+  });
 
-  private readonly MAX_PARTICLES = 120;
+  private physicsLevel: PhysicsQualityLevel = 'excellent';
+  private fpsRelief = false;
+
+  private readonly MAX_PARTICLES = 180;
   private particles: ActiveParticle[] = [];
   private instMesh: THREE.InstancedMesh;
   private particleGeo = new THREE.IcosahedronGeometry(0.14, 0);
@@ -223,6 +237,14 @@ export class GroundCrackAndFireFX {
     scene.add(this.group);
   }
 
+  setPhysicsLevel(level: PhysicsQualityLevel): void {
+    this.physicsLevel = level;
+  }
+
+  setFpsRelief(active: boolean): void {
+    this.fpsRelief = active;
+  }
+
   private spawnParticle(
     x: number, y: number, z: number,
     vx: number, vy: number, vz: number,
@@ -245,7 +267,29 @@ export class GroundCrackAndFireFX {
   }
 
   /**
-   * Spawn ground fracture decal + dust/sparks + anime fire/smoke burst.
+   * Spawn dust plume burst (reusable for statue shatter, wall smash, heavy falls).
+   */
+  spawnDustCloud(x: number, y: number, z: number, count = 14, radius = 1.2): void {
+    const preset = PHYSICS_PRESETS[this.physicsLevel];
+    const mult = preset.dustCountMult * (this.fpsRelief ? 0.5 : 1.0);
+    const n = Math.max(4, Math.round(count * mult));
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + Math.random() * 0.45;
+      const r = Math.random() * radius;
+      const spd = 1.4 + Math.random() * 2.8;
+      this.spawnParticle(
+        x + Math.cos(a) * r, y + 0.14 + Math.random() * 0.35, z + Math.sin(a) * r,
+        Math.cos(a) * spd, 1.0 + Math.random() * 2.2, Math.sin(a) * spd,
+        0.95 + Math.random() * 0.65,
+        1.55 + (preset.id === 'legendary' ? 0.6 : 0),
+        2.6,
+        i % 3 === 0 ? 'smoke' : 'dust',
+      );
+    }
+  }
+
+  /**
+   * Spawn 3D relief ground fracture (shaded decal + raised rim shards) + dust/sparks + anime fire/smoke burst.
    */
   spawnImpact(
     x: number,
@@ -254,13 +298,15 @@ export class GroundCrackAndFireFX {
     intensity: 'normal' | 'legendary' = 'normal',
   ) {
     const isLeg = intensity === 'legendary';
-    const baseScale = isLeg ? 3.8 : 2.15;
+    const preset = PHYSICS_PRESETS[this.physicsLevel];
+    const fxMult = this.fpsRelief ? 0.55 : 1.0;
+    const baseScale = (isLeg ? 3.8 : 2.15) * preset.crackScaleMult;
 
-    // 1. Dynamic Ground Crack Decal
-    let mesh = this.crackPool.pop();
-    let mat: THREE.MeshBasicMaterial;
-    if (!mesh) {
-      mat = new THREE.MeshBasicMaterial({
+    // 1. Dynamic 3D Relief Ground Crack (decal + raised concrete shards)
+    let entry = this.crackPool.pop();
+    if (!entry) {
+      const grp = new THREE.Group();
+      const mat = new THREE.MeshBasicMaterial({
         map: getGroundCrackTexture(),
         color: isLeg ? 0xd8b4fe : 0xffffff,
         transparent: true,
@@ -270,29 +316,66 @@ export class GroundCrackAndFireFX {
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
       });
-      mesh = new THREE.Mesh(this.crackGeo, mat);
-      this.group.add(mesh);
+      const decal = new THREE.Mesh(this.crackGeo, mat);
+      grp.add(decal);
+
+      // 8 raised angled 3D concrete fracture rim shards around crater
+      const shards: THREE.Mesh[] = [];
+      for (let s = 0; s < 8; s++) {
+        const sm = new THREE.Mesh(this.shardGeo, this.shardMat);
+        const a = (s / 8) * Math.PI * 2 + (s % 2) * 0.18;
+        const r = 0.24 + (s % 3) * 0.06;
+        sm.position.set(Math.cos(a) * r, 0.03, Math.sin(a) * r);
+        sm.rotation.set(0.32 + (s % 2) * 0.16, -a, 0.14);
+        sm.receiveShadow = true;
+        sm.castShadow = preset.heavyShadows && !this.fpsRelief;
+        grp.add(sm);
+        shards.push(sm);
+      }
+      this.group.add(grp);
+      entry = {
+        group: grp,
+        decal,
+        shards,
+        age: 0,
+        life: preset.crackLifeSec,
+        baseScale,
+        reliefHeight: preset.crackReliefHeight,
+        mat,
+      };
     } else {
-      mat = mesh.material as THREE.MeshBasicMaterial;
-      mat.color.setHex(isLeg ? 0xd8b4fe : 0xffffff);
-      mat.opacity = 0.96;
-      mesh.visible = true;
+      entry.mat.color.setHex(isLeg ? 0xd8b4fe : 0xffffff);
+      entry.mat.opacity = 0.96;
+      entry.group.visible = true;
+      entry.age = 0;
+      entry.life = isLeg ? preset.crackLifeSec * 1.4 : preset.crackLifeSec;
+      entry.baseScale = baseScale;
+      entry.reliefHeight = preset.crackReliefHeight;
     }
 
-    mesh.position.set(x, y + 0.025, z);
-    mesh.rotation.y = Math.random() * Math.PI * 2;
-    mesh.scale.setScalar(baseScale * 0.35);
-    this.cracks.push({ mesh, age: 0, life: isLeg ? 26 : 16, baseScale, mat });
+    const shardShowCount = preset.id === 'good' ? 4 : preset.id === 'legendary' ? 8 : 6;
+    for (let s = 0; s < entry.shards.length; s++) {
+      const sm = entry.shards[s];
+      sm.visible = s < shardShowCount;
+      sm.scale.set(1.0, Math.max(0.4, (entry.reliefHeight / 0.075) * (isLeg ? 1.65 : 1.0)), 1.0);
+      sm.castShadow = preset.heavyShadows && !this.fpsRelief;
+    }
 
-    // Cap active cracks for guaranteed 60 FPS
-    if (this.cracks.length > 16) {
+    entry.group.position.set(x, y + 0.022, z);
+    entry.group.rotation.y = Math.random() * Math.PI * 2;
+    entry.group.scale.setScalar(baseScale * 0.35);
+    this.cracks.push(entry);
+
+    // Cap active cracks by physics level for guaranteed 60 FPS
+    const maxCracks = this.fpsRelief ? Math.min(6, preset.maxActiveCracks) : preset.maxActiveCracks;
+    while (this.cracks.length > maxCracks) {
       const oldest = this.cracks.shift()!;
-      oldest.mesh.visible = false;
-      this.crackPool.push(oldest.mesh);
+      oldest.group.visible = false;
+      this.crackPool.push(oldest);
     }
 
-    // 2. Dust ring
-    const dustCount = isLeg ? 18 : 10;
+    // 2. Dust ring (scaled by preset & FPS relief)
+    const dustCount = Math.max(4, Math.round((isLeg ? 18 : 10) * preset.dustCountMult * fxMult));
     for (let i = 0; i < dustCount; i++) {
       const a = (i / dustCount) * Math.PI * 2 + Math.random() * 0.35;
       const spd = (isLeg ? 4.4 : 2.6) + Math.random() * 2.2;
@@ -304,7 +387,7 @@ export class GroundCrackAndFireFX {
     }
 
     // 3. Sparks
-    const sparkCount = isLeg ? 16 : 8;
+    const sparkCount = Math.max(3, Math.round((isLeg ? 16 : 8) * preset.debrisCountMult * fxMult));
     for (let i = 0; i < sparkCount; i++) {
       const a = Math.random() * Math.PI * 2;
       const spd = (isLeg ? 6.2 : 3.8) + Math.random() * 3.4;
@@ -316,7 +399,7 @@ export class GroundCrackAndFireFX {
     }
 
     // 4. Anime Fire & Smoke (legendary adds dramatic purple energy fire!)
-    const fireCount = isLeg ? 16 : 7;
+    const fireCount = Math.max(2, Math.round((isLeg ? 16 : 6) * preset.dustCountMult * fxMult));
     for (let i = 0; i < fireCount; i++) {
       const a = Math.random() * Math.PI * 2;
       const r = Math.random() * (isLeg ? 1.05 : 0.45);
@@ -330,7 +413,7 @@ export class GroundCrackAndFireFX {
       );
     }
 
-    const smokeCount = isLeg ? 10 : 5;
+    const smokeCount = Math.max(2, Math.round((isLeg ? 12 : 5) * preset.dustCountMult * fxMult));
     for (let i = 0; i < smokeCount; i++) {
       const a = Math.random() * Math.PI * 2;
       this.spawnParticle(
@@ -342,20 +425,25 @@ export class GroundCrackAndFireFX {
   }
 
   update(dt: number) {
-    // Update ground fracture decals
+    // Update 3D relief ground fracture groups
     for (let i = this.cracks.length - 1; i >= 0; i--) {
       const c = this.cracks[i];
       c.age += dt;
       // Snap-open anime impact feel
       const pop = Math.min(1, c.age / 0.12);
       const ease = 1 - Math.pow(1 - pop, 3);
-      c.mesh.scale.setScalar(c.baseScale * (0.35 + 0.65 * ease));
+      const s = c.baseScale * (0.35 + 0.65 * ease);
+      c.group.scale.set(s, 1, s);
       if (c.age > c.life - 4) {
-        c.mat.opacity = Math.max(0, (c.life - c.age) / 4) * 0.96;
+        const fade = Math.max(0, (c.life - c.age) / 4);
+        c.mat.opacity = fade * 0.96;
+        for (const sh of c.shards) {
+          sh.scale.y = Math.max(0.05, fade * (c.reliefHeight / 0.075));
+        }
       }
       if (c.age >= c.life) {
-        c.mesh.visible = false;
-        this.crackPool.push(c.mesh);
+        c.group.visible = false;
+        this.crackPool.push(c);
         this.cracks.splice(i, 1);
       }
     }
@@ -378,7 +466,7 @@ export class GroundCrackAndFireFX {
 
       const t = p.age / p.life;
       if (p.kind === 'spark') {
-        p.vy -= 12.5 * dt;
+        p.vy -= PHYSICS_CONFIG.GRAVITY_MAG * dt;
       } else if (p.kind === 'dust') {
         p.vy -= 2.2 * dt;
         p.vx *= 0.92;
@@ -428,10 +516,12 @@ export class GroundCrackAndFireFX {
 
   dispose() {
     this.crackGeo.dispose();
+    this.shardGeo.dispose();
+    this.shardMat.dispose();
     this.particleGeo.dispose();
     this.particleMat.dispose();
     for (const c of this.cracks) c.mat.dispose();
-    for (const m of this.crackPool) (m.material as THREE.Material).dispose();
+    for (const m of this.crackPool) m.mat.dispose();
     this.group.parent?.remove(this.group);
   }
 }

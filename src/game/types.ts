@@ -1,3 +1,6 @@
+import type { PhysicsQualityLevel } from '../config/realisticPhysics';
+export type { PhysicsQualityLevel };
+
 export type Language = 'ar' | 'en';
 
 export type ScreenMode =
@@ -168,6 +171,7 @@ export interface GameSettings {
   crosshairShape: CrosshairShape;
   crosshairSize: number; // 1..100 (default 20)
   moveKeyBindings: MoveKeyBindings;
+  physicsLevel: PhysicsQualityLevel;
 }
 
 export type ItemKind =
@@ -593,6 +597,8 @@ export interface HudSnapshot {
   nearbyGiveTargetName: string | null;
   shoveFlashAlpha: number; // 0..1 subtle crimson screen flash when hit/shoved
   smartCrosshairTarget: 'none' | 'item' | 'ally' | 'robot' | 'door';
+  smartHintPulse?: boolean;
+  physicsLevel?: PhysicsQualityLevel;
 }
 
 export interface LocaleStrings {

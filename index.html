@@ -10,13 +10,33 @@
     <meta name="msapplication-navbutton-color" content="#000000" />
     <style>
       html, body, #root {
+        position: fixed;
+        inset: 0;
         width: 100vw;
         height: 100vh;
         height: 100dvh;
         margin: 0;
         padding: 0;
         overflow: hidden;
+        background-color: #000000 !important;
+        overscroll-behavior: none;
+      }
+      body::before, body::after {
+        content: "";
+        position: fixed;
+        left: 0;
+        right: 0;
         background-color: #000000;
+        pointer-events: none;
+        z-index: 0;
+      }
+      body::before {
+        top: 0;
+        height: env(safe-area-inset-top, 0px);
+      }
+      body::after {
+        bottom: 0;
+        height: env(safe-area-inset-bottom, 0px);
       }
     </style>
     <title>الجناح الأخير — THE LAST WARD</title>

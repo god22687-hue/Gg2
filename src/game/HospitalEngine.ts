@@ -138,10 +138,22 @@ import {
   TripwireBellEntity,
   WristwatchRig,
   ZOMBIE_TIMER_SECONDS,
+  resetStatueShatter,
+  stepStatueShatterPhysics,
+  triggerStatueShatterBurst,
 } from './bossAndHorror';
 import { GroundCrackAndFireFX } from './animeStyle';
 import { AnimatedModelHandle, ModelLoadProgress, ModelRegistry } from './ModelRegistry';
 import { RemoteSurvivorAvatar, SURVIVOR_PROFILES } from './remoteAvatar';
+import {
+  computeFriendlyShoveImpulse,
+  PHYSICS_CONFIG,
+  PHYSICS_PRESETS,
+  PhysicsQualityLevel,
+  resolveSweptCircle,
+  stepHumanVelocity,
+} from '../config/realisticPhysics';
+import { AutoHealingGameDirector, BASEMENT_B1_BOUNDS, ROOFTOP_OPEN_BOUNDS } from './gameDirector';
 import {
   ActiveKeypadData,
   CLUE_NOTES,
@@ -422,7 +434,7 @@ export class HospitalEngine {
   private readonly gorillaModel = createGorillaBossModel();
   private gorillaHp = GORILLA_MAX_HP;
   private gorillaDead = false;
-  private gorillaX = -8.2;
+  private gorillaX = -6.8;
   private gorillaZ = 0.2;
   private gorillaYaw = Math.PI / 2;
   private gorillaPhase = 0;
@@ -458,11 +470,35 @@ export class HospitalEngine {
   // Breakable Anime Wall, Persistent Blood Decals (3 min), 5 Unified Intro Characters, 3 Robots
   private timeScale = 1.0;
   private slowMoTimer = 0;
+  private hitStopTimer = 0;
   private readonly camShake = new DampedCameraShake();
   private introCrossFade = 0;
   private introStingPlayed = false;
   private introShatterPlayed = false;
+  private introZombieDescentStarted = false;
   private awakeningGaspPlayed = false;
+  private zombieDescentActive = false;
+  private zombieDescentElapsed = 0;
+  private physicsLevel: PhysicsQualityLevel = 'excellent';
+  private fpsReliefActive = false;
+  private smartHintPulse = false;
+  private bacteriaCutsceneOnly = false;
+  private readonly director = new AutoHealingGameDirector();
+  private readonly playerVelState = { vx: 0, vz: 0 };
+  private shoveShakeTimer = 0;
+  private readonly _gurneyOut = { x: 0, z: 0 };
+  private readonly introExteriorCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-28, 16.5, -26),
+    new THREE.Vector3(-12, 11.2, -38),
+    new THREE.Vector3(6, 7.6, -46),
+    new THREE.Vector3(10, 5.8, -54),
+  ]);
+  private readonly introExteriorLook = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 7.2, -68.0),
+    new THREE.Vector3(0, 6.4, -68.0),
+    new THREE.Vector3(2, 5.8, -68.0),
+    new THREE.Vector3(0, 5.2, -68.0),
+  ]);
   private readonly introCorridorCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(-12.5, 1.56, 5.78),
     new THREE.Vector3(-5.0, 1.58, 5.78),
@@ -562,16 +598,16 @@ export class HospitalEngine {
   private readonly redLightTarget = new THREE.Object3D();
   private redFlashlightOn = false;
 
-  // Phase 3 Entities: Stalker, Crow, Hiding, Health, Traps
+  // Phase 3 Entities: SINGLE Ghoul strictly inside Basement B1 parking garage!
   private readonly stalkerModel = createStalkerModel();
-  private stalkerX = 4.0;
-  private stalkerZ = 5.78;
-  private stalkerFloorIdx = 2; // Starts on Floor 2 calmly
+  private stalkerX = -6.0;
+  private stalkerZ = 5.2;
+  private stalkerFloorIdx = BASEMENT_FLOOR_IDX; // Exclusively Basement B1
   private stalkerYaw = 0;
   private stalkerState: 'patrol' | 'investigate' | 'chase' | 'stunned' = 'patrol';
-  private stalkerTargetX = -6.0;
-  private stalkerTargetZ = 5.78;
-  private stalkerTargetFloor = 2;
+  private stalkerTargetX = 6.0;
+  private stalkerTargetZ = 5.2;
+  private stalkerTargetFloor = BASEMENT_FLOOR_IDX;
   private stalkerStunTimer = 0;
   private stalkerStepTimer = 0;
   private stalkerPhase = 0;
@@ -2064,6 +2100,18 @@ export class HospitalEngine {
         z: hs.z,
       });
     }
+
+    // Register the 4 Basement B1 Parking Garage hiding spots into hideSpotMeta
+    for (const hs of this.phase3.hideSpots) {
+      if (!this.hideSpotMeta.has(hs.id)) {
+        this.hideSpotMeta.set(hs.id, {
+          isCab: false,
+          floorIdx: hs.floorIdx,
+          x: hs.x,
+          z: hs.z,
+        });
+      }
+    }
   }
 
   private applyElevatorDoorPositions(): void {
@@ -2109,7 +2157,7 @@ export class HospitalEngine {
     if (this.mode !== 'playing' || this.paused || this.isHiding || this.trappedInId) return;
     if (this.isJumping) return;
     this.isJumping = true;
-    this.jumpVy = 4.6;
+    this.jumpVy = PHYSICS_CONFIG.PLAYER_JUMP_VELOCITY;
   }
 
   private registerWorldSystems(): void {
@@ -3171,11 +3219,20 @@ export class HospitalEngine {
 
     this.introFightersGroup.visible = this.mode === 'intro' && this.introElapsed >= 12.0 && this.introElapsed < 16.0;
 
-    // Show Stalker/Ghost briefly during 6-9s monster showcase from a safe distance
+    // Show frozen mannequin & distant ghost safely during 6.0-9.0s corridor showcase (NO ghoul!)
     if (introShowMonsters) {
+      this.stalkerModel.group.visible = false;
+      if (this.ghosts[0]) {
+        this.ghosts[0].model.group.visible = true;
+      }
+      if (this.mannequins[0]) {
+        this.mannequins[0].group.visible = true;
+      }
+    }
+
+    // Show the SINGLE ghoul patrolling between pillars inside Basement B1 shot (9.0-12.0s)
+    if (introShowBasement) {
       this.stalkerModel.group.visible = true;
-      this.stalkerModel.group.position.set(11.5, 0, 5.78);
-      this.stalkerModel.group.rotation.y = -Math.PI / 2;
     }
 
     // Switch Boss OST seamlessly when on Rooftop with living Gorilla
@@ -3189,15 +3246,16 @@ export class HospitalEngine {
       this.audio.stopBossOST(true);
     }
 
-    // Zombie model visibility: shown during intro 17-18s statue exit OR active floor during gameplay
+    // Zombie model visibility: shown during intro 17.0-19.0s plinth descent OR active floor after 45 min
     const zDistCull = Math.hypot(this.playerX - this.zombieX, this.playerZ - this.zombieZ);
-    const introShowZombie = this.mode === 'intro' && this.introElapsed >= 16.8;
+    const introShowZombie = this.mode === 'intro' && this.introElapsed >= 17.0;
     this.zombieModel.group.visible =
       introShowZombie ||
       (this.zombieActive &&
         !isMenuOrIntro &&
         zDistCull <= 24 &&
         (this.zombieFloorIdx === this.activeFloorIdx ||
+          this.zombieDescentActive ||
           (inStairwell && Math.abs(this.zombieFloorIdx - this.activeFloorIdx) <= 1)));
 
     // Companion robots visibility by active floor
@@ -3224,8 +3282,9 @@ export class HospitalEngine {
       const d = Math.hypot(this.playerX - mn.x, this.playerZ - mn.z);
       mn.group.visible = !isMenuOrIntro && mn.floorIdx === this.activeFloorIdx && d <= 18;
     }
-    const bacD = Math.hypot(this.playerX - this.bacteriaX, this.playerZ - this.bacteriaZ);
-    this.bacteriaModel.group.visible = !isMenuOrIntro && this.bacteriaFloorIdx === this.activeFloorIdx && bacD <= 18;
+    // STRICT RULE: bacteria.glb is completely removed from hospital floors/corridors in SP & MP!
+    // Appears exclusively inside the dedicated two-children cutscene when bacteriaCutsceneOnly = true.
+    this.bacteriaModel.group.visible = this.bacteriaCutsceneOnly;
     const clwD = Math.hypot(this.playerX - this.clownX, this.playerZ - this.clownZ);
     this.clownModel.group.visible = !isMenuOrIntro && this.clownFloorIdx === this.activeFloorIdx && clwD <= 18;
     for (const tw of this.tripwires) {
@@ -3285,14 +3344,14 @@ export class HospitalEngine {
       (this.activeFloorIdx === COURTYARD_FLOOR_IDX ||
         (this.activeFloorIdx === 3 && (this.playerX < -18 || Boolean(exitDoor?.open))));
 
-    // Stalker model visibility matches active/adjacent visible floor + 18m distance culling
-    const sDistFloors = Math.abs(this.stalkerFloorIdx - this.activeFloorIdx);
+    // Single Ghoul model visibility: EXCLUSIVELY Basement B1 (or intro 9-12s basement shot)
     const sDistCull = Math.hypot(this.playerX - this.stalkerX, this.playerZ - this.stalkerZ);
     this.stalkerModel.group.visible =
-      !isMenuOrIntro &&
-      this.activeFloorIdx !== ROOF_FLOOR_IDX &&
-      sDistCull <= 18 &&
-      (sDistFloors === 0 || (inStairwell && sDistFloors <= 1) || (this.activeFloorIdx === COURTYARD_FLOOR_IDX && this.stalkerFloorIdx === COURTYARD_FLOOR_IDX));
+      introShowBasement ||
+      (!isMenuOrIntro &&
+        this.activeFloorIdx === BASEMENT_FLOOR_IDX &&
+        this.stalkerFloorIdx === BASEMENT_FLOOR_IDX &&
+        sDistCull <= 24);
 
     // Floor 3 scare crow only visible on Floor 3 before finishing its fly-away
     this.crowObj.group.visible =
@@ -3480,14 +3539,30 @@ export class HospitalEngine {
     dog.meatPos = null;
     dog.group.position.set(dog.x, 0, dog.z);
 
-    this.stalkerX = 4.0;
-    this.stalkerZ = 5.78;
-    this.stalkerFloorIdx = 2;
+    // Reset single Ghoul strictly inside Basement B1 parking garage
+    this.stalkerX = -6.0;
+    this.stalkerZ = 5.2;
+    this.stalkerFloorIdx = BASEMENT_FLOOR_IDX;
+    this.stalkerTargetFloor = BASEMENT_FLOOR_IDX;
     this.stalkerState = 'patrol';
     this.stalkerStunTimer = 0;
     this.dangerLevel = 0;
     this.lastSawPlayerAt = -999;
-    this.stalkerModel.group.position.set(this.stalkerX, -this.stalkerFloorIdx * 4.0, this.stalkerZ);
+    this.stalkerModel.group.position.set(this.stalkerX, BASEMENT_Y, this.stalkerZ);
+    this.bacteriaCutsceneOnly = false;
+    this.bacteriaModel.group.visible = false;
+    this.director.reset();
+    this.playerVelState.vx = 0;
+    this.playerVelState.vz = 0;
+    this.hitStopTimer = 0;
+    this.shoveShakeTimer = 0;
+    this.smartHintPulse = false;
+    this.zombieDescentActive = false;
+    this.zombieDescentElapsed = 0;
+    this.introZombieDescentStarted = false;
+    this.introShatterPlayed = false;
+    this.introStingPlayed = false;
+    resetStatueShatter(this.rooftop);
 
     this.crowTriggered = false;
     this.crowTimer = 0;
@@ -3521,6 +3596,7 @@ export class HospitalEngine {
     this.selectedSlot = 0;
     this.flashlightOn = false;
     this.flashlightBattery = 100;
+    this.ensureStarterFlashlight();
     this.uvOn = false;
     this.hunger = 100;
     this.eatingActive = false;
@@ -3643,7 +3719,8 @@ export class HospitalEngine {
     this.gorillaModel.furMat.emissiveIntensity = 0;
     this.gorillaModel.eyeMat.color.setHex(0xff3b1a);
     this.gorillaModel.eyeMat.emissive.setHex(0xff1e00);
-    this.gorillaX = -8.2;
+    // Gorilla stands in OPEN rooftop arena clearly in front of locked door (x = -9.4)
+    this.gorillaX = -6.8;
     this.gorillaZ = 0.2;
     this.gorillaYaw = Math.PI / 2;
     this.gorillaModel.group.visible = true;
@@ -3915,9 +3992,35 @@ export class HospitalEngine {
         // ignore compile warnings
       }
     }
+    this.ensureStarterFlashlight();
     this.callbacks.onIntroFinished();
     this.updateCulling();
     this.emitHud();
+  }
+
+  private ensureStarterFlashlight(): void {
+    if (!this.hasItemKind('flashlight')) {
+      const starter: InventoryItem = {
+        uid: 'starter_flashlight',
+        kind: 'flashlight',
+        nameAr: 'كشاف يدوي',
+        nameEn: 'Flashlight',
+        quantity: 1,
+        uses: 100,
+        maxUses: 100,
+      };
+      const emptyIdx = this.inventory.findIndex((x) => x === null);
+      const slot = emptyIdx >= 0 ? emptyIdx : 0;
+      this.inventory[slot] = starter;
+      this.selectedSlot = slot;
+    }
+    this.flashlightBattery = Math.max(this.flashlightBattery, 100);
+    // Remove duplicate floor cabinet flashlight pickup to keep world clean
+    const dup = this.worldItems.find((w) => w.uid === 'flashlight_1');
+    if (dup) {
+      dup.picked = true;
+      dup.mesh.visible = false;
+    }
   }
 
   setMode(mode: ScreenMode): void {
@@ -4067,6 +4170,18 @@ export class HospitalEngine {
       if (this.lowEndHemiLight) this.lowEndHemiLight.intensity = 0.0;
     }
     this.renderer.setPixelRatio(this.basePixelRatio * this.smartScaleFactor);
+  }
+
+  setPhysicsLevel(level: PhysicsQualityLevel): void {
+    this.physicsLevel = level;
+    this.combatFX?.setPhysicsLevel(level);
+    this.breakableRoofWall?.setPhysicsLevel(level);
+    this.persistentBlood?.setPhysicsLevel(level);
+    const preset = PHYSICS_PRESETS[level];
+    if (!this.isSoftwareGl && !this.lowEndMode) {
+      this.applyCharacterShadowFlag(preset.heavyShadows && !this.fpsReliefActive);
+    }
+    this.emitHud();
   }
 
   /**
@@ -4686,17 +4801,19 @@ export class HospitalEngine {
           this.emitHud();
         }
       } else if (ev.kind === 'shove') {
-        // Third-party viewers also see the victim flash red (0.25s body + 1.0s overhead name)
+        // Third-party viewers see victim body flash red (0.25s) & name badge red (1.0s)
         this.remoteAvatars.get(ev.targetId)?.triggerHitFlash();
         if (ev.targetId === this.localPlayerId && !this.downed && !this.banished) {
           this.health = Math.max(5, this.health - 5); // 0.5 / 10 health damage
-          this.screenShake = Math.max(this.screenShake, 0.28);
+          this.shoveShakeTimer = PHYSICS_CONFIG.FRIEND_SHOVE_SHAKE_SEC;
+          this.camShake.setMin(0.45 * PHYSICS_PRESETS[this.physicsLevel].shakeMult);
           this.shoveFlashAlpha = 0.42;
-          // Pure horizontal XZ knockback velocity (ZERO vertical lift / ceiling launch!)
-          const dLen = Math.hypot(ev.dirX, ev.dirZ) || 1;
-          this.shoveVelX = (ev.dirX / dLen) * 5.2;
-          this.shoveVelZ = (ev.dirZ / dLen) * 5.2;
+          // Pure horizontal XZ impulse = 4.2, Vertical Impulse = 0 (NEVER launches to ceiling!)
+          const imp = computeFriendlyShoveImpulse(ev.dirX, ev.dirZ);
+          this.shoveVelX = imp.ix;
+          this.shoveVelZ = imp.iz;
           this.audio.playShoveThud();
+          this.audio.playPlayerPainGrunt(false);
           this.emitHud();
         }
       } else if (ev.kind === 'boost') {
@@ -6594,10 +6711,23 @@ export class HospitalEngine {
     }
 
     if (!this.paused) {
-      // Guarantee 3: Cinematic 0.6x slow-motion time scale on fatal/climactic moments!
+      // Anime 0.05s Hit-Stop freeze frame on legendary impacts (still ticks shake!)
+      if (this.hitStopTimer > 0) {
+        this.hitStopTimer = Math.max(0, this.hitStopTimer - dt);
+        this.camShake.apply(dt, this.camera);
+        this.renderer.render(this.scene, this.camera);
+        if (this.isSoftwareGl) {
+          this.afterDraw(() => this.loop(performance.now()));
+        } else {
+          this.frameId = requestAnimationFrame(this.loop);
+        }
+        return;
+      }
+
+      // Guarantee 3: Cinematic slow-motion time scale on fatal/climactic moments!
       if (this.slowMoTimer > 0) {
         this.slowMoTimer = Math.max(0, this.slowMoTimer - dt);
-        this.timeScale = THREE.MathUtils.damp(this.timeScale, 0.6, 12, dt);
+        this.timeScale = THREE.MathUtils.damp(this.timeScale, PHYSICS_CONFIG.GORILLA_LEGENDARY_SLOW_MO, 12, dt);
       } else {
         this.timeScale = THREE.MathUtils.damp(this.timeScale, 1.0, 9, dt);
       }
@@ -6616,6 +6746,10 @@ export class HospitalEngine {
         this.updatePhase1WorldSystems(scaledDt);
       }
 
+      if (this.shoveShakeTimer > 0) {
+        this.shoveShakeTimer = Math.max(0, this.shoveShakeTimer - dt);
+        this.camShake.setMin(0.28);
+      }
       this.camShake.apply(dt, this.camera);
       this.updateFlashlight(scaledDt);
     }
@@ -7148,45 +7282,46 @@ export class HospitalEngine {
   }
 
   private updateIntroCamera(rawDt: number): void {
-    // Guarantee 4: Master DeltaTime Accumulator (exact 18.0s timeline, ZERO setTimeout!)
-    // Guarantee 3: 0.6x slow-mo during statue shatter (16.0 - 17.0s)!
-    const isStatueSlowMo = this.introElapsed >= 16.0 && this.introElapsed < 17.0;
-    const step = isStatueSlowMo ? rawDt * 0.6 : rawDt;
+    // Master DeltaTime Accumulator (exact 19.0s cinematic timeline, ZERO teleport / pop-in!)
+    // Dramatic 0.5x slow-mo during statue shatter (16.0 - 17.5s)
+    const isStatueSlowMo = this.introElapsed >= PHYSICS_CONFIG.INTRO_STATUE_SHATTER_START &&
+      this.introElapsed < PHYSICS_CONFIG.INTRO_STATUE_SHATTER_END;
+    const step = isStatueSlowMo ? rawDt * PHYSICS_CONFIG.INTRO_SLOW_MO_SCALE : rawDt;
     this.introElapsed += step;
-    this.timeScale = isStatueSlowMo ? 0.6 : 1.0;
+    this.timeScale = isStatueSlowMo ? PHYSICS_CONFIG.INTRO_SLOW_MO_SCALE : 1.0;
 
     const t = this.introElapsed;
     const fog = this.scene.fog as THREE.FogExp2 | null;
     this.updateCulling();
 
-    // Smooth cross-fade pulses at shot boundaries (0, 3, 6, 9, 12, 16, 17, 18)
-    const cuts = [3.0, 6.0, 9.0, 12.0, 16.0, 17.0];
+    // Smooth 0.4s cross-fade transitions across shot cuts (3, 6, 9, 12, 16, 17.5) & fade-to-black at end
+    const cuts = [3.0, 6.0, 9.0, 12.0, 16.0];
     let cf = 0;
     for (const c of cuts) {
       const dist = Math.abs(t - c);
-      if (dist < 0.28) {
-        cf = Math.max(cf, 1 - dist / 0.28);
+      if (dist < 0.2) {
+        cf = Math.max(cf, 1 - dist / 0.2);
       }
     }
-    if (t >= 17.55) {
-      cf = Math.max(cf, THREE.MathUtils.clamp((t - 17.55) / 0.45, 0, 1));
+    if (t >= 18.55) {
+      cf = Math.max(cf, THREE.MathUtils.clamp((t - 18.55) / 0.45, 0, 1));
     }
     this.introCrossFade = cf;
 
     if (t < 3.0) {
-      // Shot 1 (0-3s): Exterior wide shot of the entire hospital under night & rain
+      // Shot 1 (0.0–3.0s): Aerial wide shot outside hospital approaching facade via CatmullRomCurve3 under rain & lightning
       if (fog) { fog.color.setHex(0x0b1622); fog.density = 0.011; }
-      this.introBoostHemi.intensity = 1.2;
-      this.introBoostDir.intensity = 1.35;
-      const u = t / 3.0;
-      this.camera.position.set(THREE.MathUtils.lerp(-18, 6, u), THREE.MathUtils.lerp(7.5, 5.4, u), THREE.MathUtils.lerp(-36, -48, u));
-      _lookTarget.set(0, 6.8, -68.0);
+      this.introBoostHemi.intensity = 1.25;
+      this.introBoostDir.intensity = 1.4;
+      const u = THREE.MathUtils.smoothstep(t, 0.0, 3.0);
+      this.introExteriorCurve.getPointAt(u, this.camera.position);
+      this.introExteriorLook.getPointAt(u, _lookTarget);
       this.camera.lookAt(_lookTarget);
     } else if (t < 6.0) {
-      // Shot 2 (3-6s): CatmullRomCurve3 gliding through exact center of hospital corridor + safe wall raycast offset
-      if (fog) { fog.color.setHex(0x060b0f); fog.density = 0.05; }
-      this.introBoostHemi.intensity = 0.78;
-      this.introBoostDir.intensity = 0.55;
+      // Shot 2 (3.0–6.0s): Cross-fade into corridor middle CatmullRomCurve3 + Camera Raycast Offset (zero wall clip!)
+      if (fog) { fog.color.setHex(0x060b0f); fog.density = 0.048; }
+      this.introBoostHemi.intensity = 0.8;
+      this.introBoostDir.intensity = 0.58;
       const u = THREE.MathUtils.smoothstep(t, 3.0, 6.0);
       evaluateSafeCameraOnCurve(
         this.introCorridorCurve,
@@ -7195,40 +7330,57 @@ export class HospitalEngine {
         this.collisions,
         this.camera.position,
         _lookTarget,
-        { floorIdx: 0, wallRadius: 0.44, minY: 1.4 },
+        { floorIdx: 0, wallRadius: 0.46, minY: 1.45 },
       );
       this.camera.lookAt(_lookTarget);
     } else if (t < 9.0) {
-      // Shot 3 (6-9s): Clear distant showcase of monsters inside the hospital (NO clipping!)
-      if (fog) { fog.color.setHex(0x06090c); fog.density = 0.048; }
-      this.introBoostHemi.intensity = 0.72;
-      this.introBoostDir.intensity = 0.5;
+      // Shot 3 (6.0–9.0s): Safe distant showcase of frozen mannequin.glb & ghost.glb crossing far end of corridor
+      if (fog) { fog.color.setHex(0x06090c); fog.density = 0.045; }
+      this.introBoostHemi.intensity = 0.78;
+      this.introBoostDir.intensity = 0.52;
       const u = (t - 6.0) / 3.0;
-      this.camera.position.set(THREE.MathUtils.lerp(2.0, 4.2, u), 1.56, 5.78);
-      clampCameraAwayFromWalls(this.camera.position, new THREE.Vector3(11.5, 1.5, 5.78), this.collisions, 0);
-      _lookTarget.set(11.5, 1.45, 5.78);
+      this.camera.position.set(THREE.MathUtils.lerp(-1.5, 1.8, u), 1.56, 5.78);
+      clampCameraAwayFromWalls(this.camera.position, new THREE.Vector3(11.0, 1.5, 5.78), this.collisions, 0);
+      if (this.ghosts[0]) {
+        const gh = this.ghosts[0];
+        gh.model.group.visible = true;
+        gh.model.group.position.set(11.5, 0, THREE.MathUtils.lerp(4.4, 7.1, u));
+        gh.model.group.rotation.y = Math.PI * 0.5;
+        gh.model.glbHandle?.update(rawDt, { speed: 1.2, moving: true });
+      }
+      if (this.mannequins[0]) {
+        const mn = this.mannequins[0];
+        mn.group.visible = true;
+        mn.group.position.set(6.4, 0, 4.95);
+        mn.group.rotation.y = -Math.PI * 0.45;
+      }
+      _lookTarget.set(11.0, 1.48, 5.78);
       this.camera.lookAt(_lookTarget);
     } else if (t < 12.0) {
-      // Shot 4 (9-12s): Basement B1 parking garage below
-      if (fog) { fog.color.setHex(0x040609); fog.density = 0.055; }
-      this.introBoostHemi.intensity = 0.65;
-      this.introBoostDir.intensity = 0.45;
+      // Shot 4 (9.0–12.0s): Basement B1 parking garage showcasing concrete pillars, cars, & the SINGLE ghoul.glb
+      if (fog) { fog.color.setHex(0x040609); fog.density = 0.052; }
+      this.introBoostHemi.intensity = 0.72;
+      this.introBoostDir.intensity = 0.48;
       const u = (t - 9.0) / 3.0;
-      this.camera.position.set(THREE.MathUtils.lerp(11.5, -7.0, u), BASEMENT_Y + 2.0, 6.2);
-      _lookTarget.set(-13.5, BASEMENT_Y + 1.15, 4.2);
+      this.stalkerModel.group.visible = true;
+      const gx = THREE.MathUtils.lerp(-9.5, -2.5, u);
+      this.stalkerModel.group.position.set(gx, BASEMENT_Y, 5.2);
+      this.stalkerModel.group.rotation.y = Math.PI * 0.5;
+      this.stalkerModel.glbHandle?.update(rawDt, { speed: 1.4, moving: true });
+      this.camera.position.set(THREE.MathUtils.lerp(9.5, 1.2, u), BASEMENT_Y + 2.05, 6.4);
+      _lookTarget.set(gx, BASEMENT_Y + 1.25, 4.6);
       this.camera.lookAt(_lookTarget);
     } else if (t < 16.0) {
-      // Shot 5 (12-16s): Distant wide rooftop shot — 5 unified articulated characters fighting the Gorilla!
+      // Shot 5 (12.0–16.0s): Open rooftop under rain — 5 fighters (player1..5.glb) battling gorilla.glb in front of locked door
       if (fog) { fog.color.setHex(0x08101c); fog.density = 0.022; }
-      this.introBoostHemi.intensity = 1.05;
-      this.introBoostDir.intensity = 0.9;
+      this.introBoostHemi.intensity = 1.08;
+      this.introBoostDir.intensity = 0.92;
       const u = (t - 12.0) / 4.0;
-      this.camera.position.set(THREE.MathUtils.lerp(13.5, 8.8, u), ROOF_Y + 4.4, THREE.MathUtils.lerp(8.2, 5.8, u));
-      _lookTarget.set(-4.2, ROOF_Y + 1.6, 0.2);
+      this.camera.position.set(THREE.MathUtils.lerp(13.5, 8.2, u), ROOF_Y + 4.3, THREE.MathUtils.lerp(8.2, 5.6, u));
+      _lookTarget.set(-5.2, ROOF_Y + 1.65, 0.2);
       this.camera.lookAt(_lookTarget);
-      // Animate unified fighters & gorilla brawling safely at anchor positions
       this.gorillaModel.group.visible = true;
-      this.gorillaModel.group.position.set(-5.8, ROOF_Y, 0.2);
+      this.gorillaModel.group.position.set(-6.8, ROOF_Y, 0.2);
       this.gorillaModel.group.rotation.y = Math.PI / 2;
       this.gorillaModel.leftArm.rotation.x = -0.8 + Math.sin(t * 7.5) * 0.7;
       this.gorillaModel.rightArm.rotation.x = -0.8 - Math.sin(t * 7.5) * 0.7;
@@ -7237,48 +7389,74 @@ export class HospitalEngine {
       for (let i = 0; i < this.introFighters.length; i++) {
         this.introFighters[i].update(rawDt, 14);
       }
-    } else if (t < 17.0) {
-      // Shot 6 (16-17s): 0.6x slow-mo close shot on petrified Giant Zombie statue shattering & dropping rock chunks!
+    } else if (t < 17.5) {
+      // Shot 6 (16.0–17.5s): 0.5x slow-mo statue shatter — glowing cracks ignite, InstancedMesh debris falls by gravity + dust cloud!
+      const u = THREE.MathUtils.clamp((t - 16.0) / 1.5, 0, 1);
       if (!this.introShatterPlayed) {
         this.introShatterPlayed = true;
         this.audio.playStatueShatterDramatic();
-        this.camShake.setMin(0.65);
+        this.camShake.setMin(0.62);
+        this.rooftop.statueDebris.visible = true;
+        triggerStatueShatterBurst(this.rooftop);
+        this.combatFX?.spawnDustCloud(-14.5, ROOF_Y, 7.2, 22, 1.35);
       }
-      if (fog) { fog.color.setHex(0x09131f); fog.density = 0.028; }
-      this.introBoostHemi.intensity = 1.1;
-      this.introBoostDir.intensity = 0.95;
-      const u = THREE.MathUtils.clamp((t - 16.0) / 1.0, 0, 1);
-      this.camera.position.set(-10.2, ROOF_Y + 2.15, 7.6);
-      _lookTarget.set(-14.5, ROOF_Y + 1.85, 7.2);
+      if (fog) { fog.color.setHex(0x09131f); fog.density = 0.026; }
+      this.introBoostHemi.intensity = 1.15;
+      this.introBoostDir.intensity = 0.98;
+      this.camera.position.set(THREE.MathUtils.lerp(-9.8, -10.8, u), ROOF_Y + 2.2, THREE.MathUtils.lerp(7.9, 8.2, u));
+      _lookTarget.set(-14.5, ROOF_Y + 1.9, 7.2);
       this.camera.lookAt(_lookTarget);
-      this.rooftop.statueGroup.visible = true;
-      this.rooftop.statueDebris.visible = false;
+      // Light up glowing stone crack seams before crust breaks away
+      this.rooftop.statueCrackMat.opacity = Math.min(1, u * 2.4);
+      this.rooftop.statueCrackMat.emissiveIntensity = Math.min(2.6, u * 3.8);
+      this.rooftop.statueGroup.visible = u < 0.42;
+      this.rooftop.statueDebris.visible = true;
       for (let i = 0; i < this.rooftop.statueRockChunks.length; i++) {
         const ch = this.rooftop.statueRockChunks[i];
         const bp = ch.userData.basePos as THREE.Vector3;
         const dir = ch.userData.dir as THREE.Vector3;
-        const fall = u * u * 2.4;
-        ch.position.set(bp.x + dir.x * u * 1.4, Math.max(0.18, bp.y + dir.y * u * 0.8 - fall), bp.z + dir.z * u * 1.4);
-        ch.rotation.x += rawDt * 4.5;
-        ch.rotation.z += rawDt * 3.2;
+        const fall = u * u * 3.2;
+        ch.position.set(bp.x + dir.x * u * 1.6, Math.max(0.16, bp.y + dir.y * u * 0.85 - fall), bp.z + dir.z * u * 1.6);
+        ch.rotation.x += step * 5.0;
+        ch.rotation.z += step * 3.6;
       }
+      stepStatueShatterPhysics(this.rooftop, step);
+      this.combatFX?.update(step);
     } else {
-      // Shot 7 (17-18s): Living Giant Zombie emerges from the broken statue without fight + dramatic shock sting!
-      if (!this.introStingPlayed) {
-        this.introStingPlayed = true;
+      // Shot 7 (17.5–19.0s): Living zombie.glb emerges ON plinth (ROOF_Y + 0.44), walks & descends STEP BY STEP onto ROOF_Y floor!
+      if (!this.introZombieDescentStarted) {
+        this.introZombieDescentStarted = true;
         this.audio.playZombieBrutalKill();
-        this.camShake.setMin(0.5);
+        this.camShake.setMin(0.48);
+        this.combatFX?.spawnDustCloud(-14.5, ROOF_Y, 7.2, 16, 1.1);
+      }
+      if (!this.introStingPlayed && t >= 18.25) {
+        this.introStingPlayed = true;
+        this.audio.playZombieFootstep(0.95);
       }
       this.rooftop.statueGroup.visible = false;
       this.rooftop.statueDebris.visible = true;
+      stepStatueShatterPhysics(this.rooftop, rawDt);
+      this.combatFX?.update(rawDt);
+
       this.zombieModel.group.visible = true;
-      const u = THREE.MathUtils.clamp((t - 17.0) / 1.0, 0, 1);
-      this.zombieModel.group.position.set(-14.5 + u * 0.85, ROOF_Y, 7.2);
-      this.zombieModel.group.rotation.y = Math.PI / 2;
-      this.zombieModel.leftArm.rotation.x = -0.95;
-      this.zombieModel.rightArm.rotation.x = -0.95;
-      this.camera.position.set(THREE.MathUtils.lerp(-10.2, -11.4, u), ROOF_Y + 1.9, 7.45);
-      _lookTarget.set(-14.0, ROOF_Y + 1.95, 7.2);
+      const u = THREE.MathUtils.clamp((t - 17.5) / 1.5, 0, 1);
+      // Smooth continuous step-by-step descent from statue plinth height (ROOF_Y + 0.44) down onto rooftop floor (ROOF_Y)
+      const smooth = THREE.MathUtils.smoothstep(u, 0.12, 0.88);
+      const stepBob = u < 0.88 ? Math.abs(Math.sin(u * Math.PI * 3)) * 0.08 : 0;
+      const zy = THREE.MathUtils.lerp(ROOF_Y + 0.44, ROOF_Y, smooth) + stepBob;
+      const zx = -14.5 + smooth * 1.45;
+      const zz = 7.2 + smooth * 0.25;
+      this.zombieModel.group.position.set(zx, zy, zz);
+      this.zombieModel.group.rotation.y = Math.atan2(-10.8 - zx, 8.2 - zz);
+      const walkSwing = Math.sin(u * Math.PI * 4) * 0.48 * (1 - u * 0.4);
+      this.zombieModel.leftLeg.rotation.x = walkSwing;
+      this.zombieModel.rightLeg.rotation.x = -walkSwing;
+      this.zombieModel.leftArm.rotation.x = -0.95 + walkSwing * 0.35;
+      this.zombieModel.rightArm.rotation.x = -0.95 - walkSwing * 0.35;
+      this.zombieModel.glbHandle?.update(rawDt, { speed: u < 0.88 ? 1.4 : 0.2, moving: u < 0.88 });
+      this.camera.position.set(THREE.MathUtils.lerp(-10.8, -11.3, u), ROOF_Y + 1.85, THREE.MathUtils.lerp(8.2, 8.05, u));
+      _lookTarget.set(zx, zy + 1.72, zz);
       this.camera.lookAt(_lookTarget);
     }
 
@@ -7288,7 +7466,7 @@ export class HospitalEngine {
       this.emitHud();
     }
 
-    if (t >= 18.0) {
+    if (t >= PHYSICS_CONFIG.INTRO_DURATION) {
       this.audio.stopIntroSequence();
       this.timeScale = 1.0;
       this.introCrossFade = 0;
@@ -7499,6 +7677,7 @@ export class HospitalEngine {
         maxUses: it.maxUses,
       };
     });
+    this.ensureStarterFlashlight();
     this.mode = 'playing';
     this.updateCulling();
     this.emitHud();
@@ -7583,8 +7762,12 @@ export class HospitalEngine {
       _forward.set(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
       _right.crossVectors(_forward, _up).normalize();
 
-      const stepX = (_forward.x * moveForward + _right.x * moveRight) * speed * dt;
-      const stepZ = (_forward.z * moveForward + _right.z * moveRight) * speed * dt;
+      // Unified human accel/decel locomotion (zero ice sliding!)
+      const targetVx = (_forward.x * moveForward + _right.x * moveRight) * speed;
+      const targetVz = (_forward.z * moveForward + _right.z * moveRight) * speed;
+      stepHumanVelocity(this.playerVelState, targetVx, targetVz, dt, !this.isJumping && !this.fallingOffBuilding);
+      const stepX = this.playerVelState.vx * dt;
+      const stepZ = this.playerVelState.vz * dt;
       this.collisions.resolveCircle(
         this.playerX + stepX,
         this.playerZ + stepZ,
@@ -7600,7 +7783,7 @@ export class HospitalEngine {
         this.shoveFlashAlpha = Math.max(0, this.shoveFlashAlpha - dt * 1.45);
       }
 
-      // Smooth horizontal XZ knockback velocity (NEVER pushes player upward!)
+      // Smooth horizontal XZ knockback velocity (Vertical Impulse strictly = 0!)
       if (Math.abs(this.shoveVelX) > 0.02 || Math.abs(this.shoveVelZ) > 0.02) {
         this.collisions.resolveCircle(
           this.playerX + this.shoveVelX * dt,
@@ -7611,7 +7794,7 @@ export class HospitalEngine {
         );
         this.playerX = _resolveOut.x;
         this.playerZ = _resolveOut.z;
-        const dampFactor = Math.exp(-9.5 * dt);
+        const dampFactor = Math.exp(-PHYSICS_CONFIG.FRIEND_SHOVE_DAMPING * dt);
         this.shoveVelX *= dampFactor;
         this.shoveVelZ *= dampFactor;
       } else {
@@ -7619,38 +7802,34 @@ export class HospitalEngine {
         this.shoveVelZ = 0;
       }
 
-      // Out-of-bounds building/rooftop freefall -> first-person fall -> 1.0s fade-to-black -> bed awakening
+      // Out-of-bounds building/rooftop freefall (gravity -24 m/s^2, dies ONLY on ground impact -> 1.0s fade -> bed wake!)
       if (!this.fallingOffBuilding && this.activeFloorIdx === ROOF_FLOOR_IDX) {
         if (this.playerX < -18.2 || this.playerX > 17.5 || this.playerZ < -9.3 || this.playerZ > 11.3) {
           this.fallingOffBuilding = true;
-          this.fallVelY = -1.5;
+          this.fallVelY = -1.2;
           this.fallBlackoutTimer = 0;
         }
       }
       if (this.fallingOffBuilding) {
-        this.fallVelY -= 16.5 * dt;
+        this.fallVelY -= PHYSICS_CONFIG.GRAVITY_MAG * dt;
         this.playerFootY += this.fallVelY * dt;
-        this.targetPitch = THREE.MathUtils.damp(this.targetPitch, -1.18, 6, dt);
+        this.targetPitch = THREE.MathUtils.damp(this.targetPitch, -1.22, 6, dt);
         if (this.playerFootY <= COURTYARD_Y) {
+          if (this.fallBlackoutTimer === 0) {
+            this.audio.playGroundImpactThud(true);
+            this.audio.playPlayerPainGrunt(true);
+            this.camShake.setMin(0.85);
+          }
           this.playerFootY = COURTYARD_Y;
           this.fallBlackoutTimer += dt;
-          this.blackoutAlpha = Math.min(1, this.fallBlackoutTimer / 1.0);
-          if (this.fallBlackoutTimer >= 1.0) {
-            const bed = START_BEDS[(this.localSlot - 1) % START_BEDS.length] || START_BEDS[0];
+          this.blackoutAlpha = Math.min(1, this.fallBlackoutTimer / PHYSICS_CONFIG.FALL_BLACKOUT_SEC);
+          if (this.fallBlackoutTimer >= PHYSICS_CONFIG.FALL_BLACKOUT_SEC) {
             this.fallingOffBuilding = false;
             this.fallVelY = 0;
             this.fallBlackoutTimer = 0;
             this.blackoutAlpha = 0;
-            this.activeFloorIdx = 0;
-            this.playerX = bed.standX;
-            this.playerZ = bed.standZ;
-            this.playerFootY = 0;
-            this.yaw = bed.yaw;
-            this.targetYaw = bed.yaw;
-            this.pitch = 0;
-            this.targetPitch = 0;
-            this.updateCulling();
-            this.emitHud();
+            this.beginAwakening(true);
+            return;
           }
         }
       }
@@ -7658,22 +7837,21 @@ export class HospitalEngine {
       if (this.pushingGurneyId) {
         const gr = this.builtWorld.gurneys.find((x: GurneyRecord) => x.id === this.pushingGurneyId);
         if (gr && gr.floorIdx === this.activeFloorIdx) {
-          // Strict Swept AABB 4-substep collision check so gurney/table NEVER penetrates walls or doors
+          // Strict Swept AABB/Circle 5-substep collision check so gurney/table NEVER penetrates walls or doors
           const targetGx = this.playerX + _forward.x * 1.18;
           const targetGz = this.playerZ + _forward.z * 1.18;
-          let gx = gr.x;
-          let gz = gr.z;
-          const subSteps = 4;
-          const dgx = (targetGx - gx) / subSteps;
-          const dgz = (targetGz - gz) / subSteps;
-          const gurneyRadius = 0.62;
-          for (let s = 0; s < subSteps; s++) {
-            this.collisions.resolveCircle(gx + dgx, gz + dgz, gurneyRadius, _resolveOut, this.activeFloorIdx);
-            gx = _resolveOut.x;
-            gz = _resolveOut.z;
-          }
-          gr.x = gx;
-          gr.z = gz;
+          resolveSweptCircle(
+            gr.x,
+            gr.z,
+            targetGx,
+            targetGz,
+            PHYSICS_CONFIG.TABLE_CARRY_RADIUS,
+            this.activeFloorIdx,
+            (rx, rz, rr, out, fi) => this.collisions.resolveCircle(rx, rz, rr, out, fi),
+            this._gurneyOut,
+          );
+          gr.x = this._gurneyOut.x;
+          gr.z = this._gurneyOut.z;
           gr.rotY = this.yaw;
           gr.group.position.set(gr.x, 0, gr.z);
           gr.group.rotation.y = gr.rotY;
@@ -7694,6 +7872,75 @@ export class HospitalEngine {
         }
       }
     }
+
+    // Auto-Healing Game Director AI (0.5s supervisor: zone enforcer, anti-stuck, dynamic FPS relief, smart hint pulse)
+    this.director.update(
+      dt,
+      {
+        elapsed: this.elapsed,
+        currentFps: this.currentFps,
+        playSeconds: this.playSeconds,
+        activeFloorIdx: this.activeFloorIdx,
+        playerX: this.playerX,
+        playerZ: this.playerZ,
+        playerMovingInput: inputLen > 0.25,
+        playerLockedByState: this.isHiding || Boolean(this.trappedInId) || this.downed || lockedByCutscene || Boolean(this.activePrompt && this.holdInteractActive),
+        ghoulFloorIdx: this.stalkerFloorIdx,
+        ghoulX: this.stalkerX,
+        ghoulZ: this.stalkerZ,
+        gorillaX: this.gorillaX,
+        gorillaZ: this.gorillaZ,
+        gorillaDead: this.gorillaDead,
+        zombieActive: this.zombieActive,
+        zombieTimerSeconds: ZOMBIE_TIMER_SECONDS,
+        zombieFloorIdx: this.zombieFloorIdx,
+        zombieX: this.zombieX,
+        zombieZ: this.zombieZ,
+        bacteriaVisible: this.bacteriaModel.group.visible && !this.bacteriaCutsceneOnly,
+      },
+      {
+        fixGhoulZone: (fi, x, z) => {
+          this.stalkerFloorIdx = fi;
+          this.stalkerTargetFloor = fi;
+          this.stalkerX = x;
+          this.stalkerZ = z;
+          this.stalkerModel.group.position.set(x, BASEMENT_Y, z);
+        },
+        fixGorillaZone: (x, z) => {
+          this.gorillaX = x;
+          this.gorillaZ = z;
+          this.gorillaModel.group.position.set(x, ROOF_Y, z);
+        },
+        hideZombieBefore45: () => {
+          this.zombieActive = false;
+          this.zombieDescentActive = false;
+          this.zombieModel.group.visible = false;
+        },
+        hideBacteriaInGameplay: () => {
+          this.bacteriaModel.group.visible = false;
+        },
+        recoverStuckPlayer: (sx, sz) => {
+          this.playerX = sx;
+          this.playerZ = sz;
+          this.playerVelState.vx = 0;
+          this.playerVelState.vz = 0;
+        },
+        applyFpsRelief: (active) => {
+          this.fpsReliefActive = active;
+          this.combatFX?.setFpsRelief(active);
+          this.breakableRoofWall?.setFpsRelief(active);
+          if (active) {
+            this.applyCharacterShadowFlag(false);
+          } else if (!this.isSoftwareGl && !this.lowEndMode) {
+            this.applyCharacterShadowFlag(PHYSICS_PRESETS[this.physicsLevel].heavyShadows);
+          }
+        },
+        setSmartHintPulse: (active) => {
+          this.smartHintPulse = active;
+          this.emitHud();
+        },
+      },
+    );
 
     // 1b. Interactive Pull-to-Peek Door Dragging (Hold Interact + pull backwards slowly!)
     if (this.peekSoundCooldown > 0) this.peekSoundCooldown -= dt;
@@ -7844,7 +8091,14 @@ export class HospitalEngine {
     const activeHideSpot = this.isHiding && this.activeHideId
       ? this.phase3.hideSpots.find((h) => h.id === this.activeHideId)
       : undefined;
-    const hideEyeHeight = activeHideSpot?.kind === 'cabinet' ? 1.34 : 0.36;
+    const hideEyeHeight =
+      activeHideSpot?.kind === 'cabinet'
+        ? 1.34
+        : activeHideSpot?.id === 'hide_b1_pillar_1' || activeHideSpot?.id === 'hide_b1_pillar_2'
+          ? 0.92
+          : activeHideSpot?.id === 'hide_b1_crates'
+            ? 0.85
+            : 0.36;
     const targetEyeOffset = this.downed
       ? 0.42
       : this.isHiding
@@ -7947,12 +8201,12 @@ export class HospitalEngine {
       }
     }
 
-    // Jump vertical physics (smooth on corridors & stairwells!)
+    // Unified -24 m/s^2 gravity jump physics
     if (this.isJumping) {
       this.jumpOffset += this.jumpVy * dt;
-      this.jumpVy -= 12.5 * dt;
-      if (this.jumpOffset > 0.72) {
-        this.jumpOffset = 0.72;
+      this.jumpVy -= PHYSICS_CONFIG.GRAVITY_MAG * dt;
+      if (this.jumpOffset > PHYSICS_CONFIG.PLAYER_MAX_JUMP_HEIGHT) {
+        this.jumpOffset = PHYSICS_CONFIG.PLAYER_MAX_JUMP_HEIGHT;
         if (this.jumpVy > 0) this.jumpVy = 0;
       }
       if (this.jumpOffset <= 0) {
@@ -8433,29 +8687,25 @@ export class HospitalEngine {
   }
 
   private activateStatueZombie(fromRemote = false): void {
-    if (this.zombieActive) return;
+    if (this.zombieActive || this.zombieDescentActive) return;
     this.zombieActive = true;
     this.zombieRestMode = false;
     this.zombieCycleTimer = this.zombiePatrolDuration;
-    this.rooftop.statueGroup.visible = false;
+    // Same cinematic statue shatter & step-by-step zombie descent on Rooftop when 45:00 hits!
+    this.zombieDescentActive = true;
+    this.zombieDescentElapsed = 0;
+    this.zombieFloorIdx = ROOF_FLOOR_IDX;
+    this.zombieX = -14.5;
+    this.zombieZ = 7.2;
+    this.zombieYaw = Math.PI * 0.5;
+    this.zombieModel.group.position.set(-14.5, ROOF_Y + 0.44, 7.2);
+    this.zombieModel.group.visible = true;
     this.rooftop.statueDebris.visible = true;
-    const floorCounts = [0, 0, 0, 0];
-    if (this.activeFloorIdx >= 0 && this.activeFloorIdx <= 3) floorCounts[this.activeFloorIdx] += 1;
-    this.remoteAvatars.forEach((av) => {
-      if (av.currentFloorIdx >= 0 && av.currentFloorIdx <= 3) floorCounts[av.currentFloorIdx] += 1;
-    });
-    let bestF = 0;
-    for (let f = 1; f < 4; f++) if (floorCounts[f] > floorCounts[bestF]) bestF = f;
-    this.zombieFloorIdx = bestF;
-    this.zombieX = -16.5;
-    this.zombieZ = 5.78;
-    this.zombieTargetX = 14.5;
-    this.zombieTargetZ = 5.78;
-    this.zombieModel.group.position.set(this.zombieX, -bestF * 4.0, this.zombieZ);
-    this.zombieModel.group.visible = this.activeFloorIdx === bestF;
-    this.audio.playStatueShatter();
+    triggerStatueShatterBurst(this.rooftop);
+    this.combatFX?.spawnDustCloud(-14.5, ROOF_Y, 7.2, 22, 1.35);
+    this.audio.playStatueShatterDramatic();
     this.audio.startZombieTensionOST();
-    this.screenShake = Math.max(this.screenShake, 0.35);
+    this.camShake.setMin(0.52);
     this.callbacks.onTransientMessage('zombie_awakened');
     if (!fromRemote) this.emitWorldEvent({ kind: 'zombie_spawn' });
     this.emitHud();
@@ -8483,12 +8733,16 @@ export class HospitalEngine {
     this.rooftop.robotDoorPivot.rotation.y = this.robotDoorAngle;
     this.breakableRoofWall?.update(dt);
 
-    // Handle active Gorilla Throw trajectory (normal 5-6m throw OR legendary purple anime-wall smash!)
+    // Handle active Gorilla Throw trajectory (normal 5.5m throw OR legendary purple anime-wall smash!)
     if (this.gorillaThrowActive) {
       this.gorillaThrowElapsed += dt;
-      const dur = this.gorillaThrowLegendary ? 1.55 : 0.72;
+      const dur = this.gorillaThrowLegendary
+        ? PHYSICS_CONFIG.GORILLA_LEGENDARY_THROW_DUR
+        : PHYSICS_CONFIG.GORILLA_NORMAL_THROW_DUR;
       const u = THREE.MathUtils.clamp(this.gorillaThrowElapsed / dur, 0, 1);
-      const dist = this.gorillaThrowLegendary ? 14.5 : 5.6;
+      const dist = this.gorillaThrowLegendary
+        ? PHYSICS_CONFIG.GORILLA_LEGENDARY_THROW_DIST
+        : PHYSICS_CONFIG.GORILLA_NORMAL_THROW_DIST;
       const arcH = this.gorillaThrowLegendary ? 2.1 : 1.15;
       const tx = THREE.MathUtils.clamp(this.gorillaThrowStart.x + this.gorillaThrowDir.x * dist * u, -17.0, 15.6);
       const tz = THREE.MathUtils.clamp(this.gorillaThrowStart.z + this.gorillaThrowDir.z * dist * u, -8.2, 10.2);
@@ -8504,10 +8758,13 @@ export class HospitalEngine {
         this.breakableRoofWall.shatter(wc.x, wc.z, this.gorillaThrowDir.x, this.gorillaThrowDir.z);
         this.persistentBlood.spawnSplatter(tx, ROOF_Y, tz, ROOF_FLOOR_IDX, 14, true);
         this.combatFX?.spawnImpact(wc.x, ROOF_Y, wc.z, 'legendary');
+        this.combatFX?.spawnDustCloud(wc.x, ROOF_Y, wc.z, 20, 1.45);
         this.audio.playAnimeWallSmash();
         this.audio.playGroundImpactThud(true);
         this.audio.playPlayerPainGrunt(true);
-        this.camShake.setMin(0.95);
+        // Anime 0.05s Hit-Stop freeze frame scaled by physics preset!
+        this.hitStopTimer = PHYSICS_PRESETS[this.physicsLevel].hitStopSec;
+        this.camShake.setMin(0.95 * PHYSICS_PRESETS[this.physicsLevel].shakeMult);
         this.emitWorldEvent({
           kind: 'gorilla_legendary_throw',
           impactX: wc.x,
@@ -8607,8 +8864,9 @@ export class HospitalEngine {
         const dist = Math.hypot(dx, dz);
         const speed = this.gorillaPurplePhase ? 2.95 : dist < 8.5 ? 2.55 : 1.75;
         if (dist > 1.45) {
-          this.gorillaX = THREE.MathUtils.clamp(this.gorillaX + (dx / dist) * speed * dt, -16.8, 15.2);
-          this.gorillaZ = THREE.MathUtils.clamp(this.gorillaZ + (dz / dist) * speed * dt, -7.8, 9.8);
+          // Gorilla stays strictly OUTSIDE the locked robot room door (x >= -8.1)
+          this.gorillaX = THREE.MathUtils.clamp(this.gorillaX + (dx / dist) * speed * dt, ROOFTOP_OPEN_BOUNDS.minX, ROOFTOP_OPEN_BOUNDS.maxX);
+          this.gorillaZ = THREE.MathUtils.clamp(this.gorillaZ + (dz / dist) * speed * dt, ROOFTOP_OPEN_BOUNDS.minZ, ROOFTOP_OPEN_BOUNDS.maxZ);
           this.gorillaYaw = Math.atan2(dx, dz);
         }
         this.gorillaPhase += speed * 2.9 * dt;
@@ -8635,9 +8893,49 @@ export class HospitalEngine {
       this.gorillaModel.group.position.y = THREE.MathUtils.damp(this.gorillaModel.group.position.y, ROOF_Y + 0.38, 3.5, dt);
     }
 
-    // 2. 45-Minute Statue Timer -> Giant Zombie (3m Patrol / 5m Rest in Locked Room 409, Corridor Only, 7s Execution!)
+    // 2. 45-Minute Statue Timer -> Shatter + Step-by-Step Descent -> 3m Patrol / 5m Rest in Room 409!
     if (!this.zombieActive && this.playSeconds >= ZOMBIE_TIMER_SECONDS) {
       this.activateStatueZombie(false);
+    }
+
+    if (this.zombieDescentActive) {
+      this.zombieDescentElapsed += dt;
+      const e = this.zombieDescentElapsed;
+      stepStatueShatterPhysics(this.rooftop, dt);
+      if (e < 1.5) {
+        const u = e / 1.5;
+        this.rooftop.statueCrackMat.opacity = Math.min(1, u * 2.2);
+        this.rooftop.statueCrackMat.emissiveIntensity = Math.min(2.6, u * 3.5);
+        this.rooftop.statueGroup.visible = u < 0.42;
+      } else if (e < 3.4) {
+        this.rooftop.statueGroup.visible = false;
+        const u = THREE.MathUtils.clamp((e - 1.5) / 1.9, 0, 1);
+        const smooth = THREE.MathUtils.smoothstep(u, 0.05, 0.92);
+        const stepBob = Math.abs(Math.sin(u * Math.PI * 3)) * 0.08;
+        this.zombieModel.group.visible = true;
+        this.zombieModel.group.position.set(-14.5 + smooth * 1.45, THREE.MathUtils.lerp(ROOF_Y + 0.44, ROOF_Y, smooth) + stepBob, 7.2 + smooth * 0.25);
+        const walkSwing = Math.sin(u * Math.PI * 4) * 0.48;
+        this.zombieModel.leftLeg.rotation.x = walkSwing;
+        this.zombieModel.rightLeg.rotation.x = -walkSwing;
+        this.zombieModel.glbHandle?.update(dt, { speed: 1.4, moving: true });
+      } else {
+        this.zombieDescentActive = false;
+        this.rooftop.statueGroup.visible = false;
+        const floorCounts = [0, 0, 0, 0];
+        if (this.activeFloorIdx >= 0 && this.activeFloorIdx <= 3) floorCounts[this.activeFloorIdx] += 1;
+        this.remoteAvatars.forEach((av) => {
+          if (av.currentFloorIdx >= 0 && av.currentFloorIdx <= 3) floorCounts[av.currentFloorIdx] += 1;
+        });
+        let bestF = 0;
+        for (let f = 1; f < 4; f++) if (floorCounts[f] > floorCounts[bestF]) bestF = f;
+        this.zombieFloorIdx = bestF;
+        this.zombieX = -16.5;
+        this.zombieZ = 5.78;
+        this.zombieTargetX = 14.5;
+        this.zombieTargetZ = 5.78;
+        this.zombieModel.group.position.set(this.zombieX, -bestF * 4.0, this.zombieZ);
+      }
+      return;
     }
 
     // Exact 7-Second Anchored Execution Cutscene (Guarantee 2: Lock controls & fixed anchor points!)
@@ -9012,35 +9310,10 @@ export class HospitalEngine {
       }
     }
 
-    // 10. Backrooms Bacteria (tall black slender entity on Floor 2 — Red Flashlight does NOT attract it!)
-    if (this.bacteriaAttackCd > 0) this.bacteriaAttackCd -= dt;
-    if (this.bacteriaFloorIdx === this.activeFloorIdx && !this.isPlayerInRoom404() && !this.downed) {
-      const bdx = this.playerX - this.bacteriaX;
-      const bdz = this.playerZ - this.bacteriaZ;
-      const bDist = Math.hypot(bdx, bdz);
-      const bSight = this.flashlightOn ? 15.5 : 8.5; // Red flashlight stays invisible!
-      if (bDist < bSight && (!this.isHiding || this.hideSawWarning) && Math.abs(bdz) < 4.5) {
-        const bSpd = 2.15;
-        if (bDist > 1.05) {
-          this.bacteriaX = THREE.MathUtils.clamp(this.bacteriaX + (bdx / bDist) * bSpd * dt, -16, 15.5);
-          this.bacteriaZ = THREE.MathUtils.clamp(this.bacteriaZ + (bdz / bDist) * bSpd * dt, 4.3, 7.2);
-          this.bacteriaYaw = Math.atan2(bdx, bdz);
-        } else if (this.bacteriaAttackCd <= 0) {
-          this.bacteriaAttackCd = 2.4;
-          this.triggerCaught('bacteria');
-        }
-      } else {
-        this.bacteriaX += Math.sin(this.elapsed * 0.4) * 0.9 * dt;
-        this.bacteriaYaw = Math.sin(this.elapsed * 0.4) >= 0 ? Math.PI / 2 : -Math.PI / 2;
-      }
-      this.bacteriaPhase += dt * 4.5;
-      this.bacteriaModel.leftArm.rotation.x = Math.sin(this.bacteriaPhase) * 0.42;
-      this.bacteriaModel.rightArm.rotation.x = -Math.sin(this.bacteriaPhase) * 0.42;
-      this.bacteriaModel.leftLeg.rotation.x = -Math.sin(this.bacteriaPhase) * 0.35;
-      this.bacteriaModel.rightLeg.rotation.x = Math.sin(this.bacteriaPhase) * 0.35;
-      this.bacteriaModel.group.position.set(this.bacteriaX, -this.bacteriaFloorIdx * 4.0, this.bacteriaZ);
-      this.bacteriaModel.group.rotation.y = this.bacteriaYaw;
-      this.bacteriaModel.glbHandle?.update(dt, { speed: 2.0, moving: true });
+    // 10. Backrooms Bacteria — REMOVED from SP & MP hospital corridors!
+    // Appears exclusively in the dedicated two-children cutscene when bacteriaCutsceneOnly is true.
+    if (!this.bacteriaCutsceneOnly) {
+      this.bacteriaModel.group.visible = false;
     }
 
     // 11. Distorted Clown (Floor 1 corridor — Red Flashlight does NOT attract it!)
@@ -9268,72 +9541,46 @@ export class HospitalEngine {
     const playerSafeInStartRoom =
       this.isPlayerInRoom404() && (!this.door404Ref.open || this.spawnGraceTimer > 0);
 
-    // Vision cone check (corridor line-of-sight only — NEVER sees through closed Room 404 wall!)
-    const sameFloor = this.stalkerFloorIdx === this.activeFloorIdx;
+    // STRICT RULE: Single Ghoul (ghoul.glb) is EXCLUSIVELY confined to Basement B1 parking garage!
+    this.stalkerFloorIdx = BASEMENT_FLOOR_IDX;
+    this.stalkerTargetFloor = BASEMENT_FLOOR_IDX;
+    const sameFloor = this.activeFloorIdx === BASEMENT_FLOOR_IDX;
     const toPlayerX = this.playerX - this.stalkerX;
     const toPlayerZ = this.playerZ - this.stalkerZ;
     const dist = Math.hypot(toPlayerX, toPlayerZ);
     const forwardX = Math.sin(this.stalkerYaw);
     const forwardZ = Math.cos(this.stalkerYaw);
     const dot = dist > 0.01 ? (toPlayerX * forwardX + toPlayerZ * forwardZ) / dist : 1;
-    const maxSight = this.flashlightOn ? 16.5 : this.crouching ? 5.8 : 9.5;
-    const inVisionCone = dot > 0.32 || dist < 1.9;
+    const maxSight = this.flashlightOn ? 16.0 : this.crouching ? 5.5 : 9.0;
+    const inVisionCone = dot > 0.3 || dist < 2.0;
+
+    // Entering ANY of the 4 Basement B1 hiding spots immediately cancels chase and makes Ghoul walk away!
     const canSee =
-      !playerSafeInStartRoom &&
       sameFloor &&
       dist < maxSight &&
       inVisionCone &&
-      (!this.isHiding || this.hideSawWarning) &&
-      Math.abs(toPlayerZ) < (this.stalkerFloorIdx === 0 && !this.door404Ref.open ? 2.4 : 5.2);
+      !this.isHiding;
 
     if (canSee) {
       this.lastSawPlayerAt = this.elapsed;
       this.stalkerState = 'chase';
-      this.stalkerTargetX = this.playerX;
-      this.stalkerTargetZ = this.playerZ;
-      this.stalkerTargetFloor = this.activeFloorIdx;
-    } else if (
-      this.stalkerState === 'chase' &&
-      (playerSafeInStartRoom || !sameFloor || dist > 16 || (this.isHiding && !this.hideSawWarning))
-    ) {
+      this.stalkerTargetX = THREE.MathUtils.clamp(this.playerX, BASEMENT_B1_BOUNDS.minX, BASEMENT_B1_BOUNDS.maxX);
+      this.stalkerTargetZ = THREE.MathUtils.clamp(this.playerZ, BASEMENT_B1_BOUNDS.minZ, BASEMENT_B1_BOUNDS.maxZ);
+    } else if (this.stalkerState === 'chase' && (!sameFloor || dist > 16 || this.isHiding)) {
       this.stalkerState = 'patrol';
-      this.stalkerTargetFloor = 2;
-      this.stalkerTargetX = -10.5;
-      this.stalkerTargetZ = 5.78;
+      // Explicitly walk AWAY from the player's hiding spot
+      this.stalkerTargetX = this.playerX < 0 ? 8.5 : -12.0;
+      this.stalkerTargetZ = this.playerZ > 5.0 ? 2.2 : 8.5;
     }
 
-    // Movement & Floor Navigation via East Stairwell (x = 16.8)
-    const speed = this.stalkerState === 'chase' ? 2.45 : this.stalkerState === 'investigate' ? 1.8 : 1.12;
-    let tx = this.stalkerTargetX;
-    let tz = this.stalkerTargetZ;
-    if (this.stalkerFloorIdx !== this.stalkerTargetFloor) {
-      tx = 16.8;
-      tz = 5.78;
-      if (Math.hypot(this.stalkerX - tx, this.stalkerZ - tz) < 1.0) {
-        this.stalkerFloorIdx += this.stalkerFloorIdx < this.stalkerTargetFloor ? 1 : -1;
-        this.stalkerX = 16.2;
-        this.stalkerZ = 5.78;
-      }
-    }
-
-    const dx = tx - this.stalkerX;
-    const dz = tz - this.stalkerZ;
+    // Movement strictly inside Basement B1 parking garage (ZERO stairwell climbing!)
+    const speed = this.stalkerState === 'chase' ? 2.35 : this.stalkerState === 'investigate' ? 1.7 : 1.15;
+    const dx = this.stalkerTargetX - this.stalkerX;
+    const dz = this.stalkerTargetZ - this.stalkerZ;
     const dLen = Math.hypot(dx, dz);
-    if (dLen > 0.35) {
-      let nextX = this.stalkerX + (dx / dLen) * speed * dt;
-      let nextZ = this.stalkerZ + (dz / dLen) * speed * dt;
-      // Never allow Stalker to clip through Room 404 wall while closed or during grace period
-      if (
-        this.stalkerFloorIdx === 0 &&
-        (!this.door404Ref.open || this.spawnGraceTimer > 0) &&
-        nextX >= -4.0 &&
-        nextX <= 4.0 &&
-        nextZ < 4.75
-      ) {
-        nextZ = 4.75;
-      }
-      this.stalkerX = nextX;
-      this.stalkerZ = nextZ;
+    if (dLen > 0.38) {
+      this.stalkerX = THREE.MathUtils.clamp(this.stalkerX + (dx / dLen) * speed * dt, BASEMENT_B1_BOUNDS.minX, BASEMENT_B1_BOUNDS.maxX);
+      this.stalkerZ = THREE.MathUtils.clamp(this.stalkerZ + (dz / dLen) * speed * dt, BASEMENT_B1_BOUNDS.minZ, BASEMENT_B1_BOUNDS.maxZ);
       this.stalkerYaw = Math.atan2(dx, dz);
       this.stalkerPhase += speed * 2.8 * dt;
       this.stalkerModel.leftLeg.rotation.x = Math.sin(this.stalkerPhase) * 0.45;
@@ -9348,18 +9595,25 @@ export class HospitalEngine {
         if (factor > 0.05) this.audio.playEnemyFootstep(factor);
       }
     } else if (this.stalkerState === 'patrol' || this.stalkerState === 'investigate') {
-      // Patrol strictly in hospital corridors (avoid spawning directly outside Room 404 during grace period!)
       this.stalkerState = 'patrol';
-      const allowF4 = this.spawnGraceTimer <= 0 && !this.isPlayerInRoom404();
-      this.stalkerTargetFloor = allowF4 && Math.random() < 0.3 ? 0 : 1 + Math.floor(Math.random() * 4);
-      this.stalkerTargetX = -14 + Math.random() * 28;
-      this.stalkerTargetZ = this.stalkerTargetFloor === BASEMENT_FLOOR_IDX ? 5.2 : 5.78;
+      // Patrol cleanly between the concrete pillars inside Basement B1
+      const waypoints: [number, number][] = [
+        [-14.0, 5.2],
+        [-4.0, 5.2],
+        [6.0, 5.2],
+        [10.0, 2.0],
+        [-8.0, 2.0],
+        [-16.0, 8.2],
+      ];
+      const pick = waypoints[Math.floor(Math.random() * waypoints.length)];
+      this.stalkerTargetX = pick[0];
+      this.stalkerTargetZ = pick[1];
     }
 
-    const stalkerBaseY = this.stalkerFloorIdx === COURTYARD_FLOOR_IDX ? COURTYARD_Y : -this.stalkerFloorIdx * 4.0;
+    const stalkerBaseY = BASEMENT_Y;
     this.stalkerModel.group.position.set(this.stalkerX, stalkerBaseY, this.stalkerZ);
     this.stalkerModel.group.rotation.y = this.stalkerYaw;
-    this.stalkerModel.glbHandle?.update(dt, { speed, moving: dLen > 0.35, attacking: this.stalkerState === 'chase' && dist < 2.2 });
+    this.stalkerModel.glbHandle?.update(dt, { speed, moving: dLen > 0.38, attacking: this.stalkerState === 'chase' && dist < 2.2 });
 
     // Large Clawed Creature Footprints
     const sMove = Math.hypot(this.stalkerX - this.stalkerLastPrintX, this.stalkerZ - this.stalkerLastPrintZ);
@@ -9877,6 +10131,8 @@ export class HospitalEngine {
             : this.activePrompt?.kind === 'door_open' || this.activePrompt?.kind === 'door_key'
               ? 'door'
               : 'none',
+      smartHintPulse: this.smartHintPulse,
+      physicsLevel: this.physicsLevel,
     });
   }
 

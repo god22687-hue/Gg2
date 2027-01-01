@@ -21,6 +21,7 @@ import {
   MAX_SURVIVAL_DAYS,
   MoveKeyBindings,
   OrientationMode,
+  PhysicsQualityLevel,
   ScreenMode,
   STRINGS,
 } from './game/types';
@@ -42,6 +43,7 @@ import {
 import { TouchControls } from './components/TouchControls';
 import { MultiplayerModal, MultiplayerStatus } from './components/MultiplayerModal';
 import { HudCustomizer } from './components/HudCustomizer';
+import { DraggableScrollArea } from './components/DraggableScrollArea';
 import { HudLayoutConfig, loadHudLayout, resetHudLayout, saveHudLayout } from './game/hudLayout';
 
 const FKEY_STORAGE_KEY = 'lastward_fkey_bindings_v1';
@@ -77,6 +79,36 @@ function loadSavedMoveKeys(): MoveKeyBindings {
   }
 }
 
+function loadSavedPhysicsLevel(): PhysicsQualityLevel {
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return 'excellent';
+    const parsed = JSON.parse(raw) as Partial<GameSettings>;
+    if (parsed.physicsLevel === 'good' || parsed.physicsLevel === 'excellent' || parsed.physicsLevel === 'legendary') {
+      return parsed.physicsLevel;
+    }
+    return 'excellent';
+  } catch {
+    return 'excellent';
+  }
+}
+
+function loadSavedCrosshair(): { crosshairShape: GameSettings['crosshairShape']; crosshairSize: number } {
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return { crosshairShape: 'dot', crosshairSize: 20 };
+    const parsed = JSON.parse(raw) as Partial<GameSettings>;
+    return {
+      crosshairShape: parsed.crosshairShape ?? 'dot',
+      crosshairSize: typeof parsed.crosshairSize === 'number' ? parsed.crosshairSize : 20,
+    };
+  } catch {
+    return { crosshairShape: 'dot', crosshairSize: 20 };
+  }
+}
+
+const SAVED_CROSSHAIR = loadSavedCrosshair();
+
 const DEFAULT_SETTINGS: GameSettings = {
   language: 'ar',
   sensitivity: 1.0,
@@ -96,9 +128,10 @@ const DEFAULT_SETTINGS: GameSettings = {
   customIntroName: null,
   customBgmName: null,
   fKeyBindings: loadFKeyBindings(),
-  crosshairShape: 'dot',
-  crosshairSize: 20,
+  crosshairShape: SAVED_CROSSHAIR.crosshairShape,
+  crosshairSize: SAVED_CROSSHAIR.crosshairSize,
   moveKeyBindings: loadSavedMoveKeys(),
+  physicsLevel: loadSavedPhysicsLevel(),
 };
 
 const INITIAL_HUD: HudSnapshot = {
@@ -242,6 +275,8 @@ const INITIAL_HUD: HudSnapshot = {
   nearbyGiveTargetName: null,
   shoveFlashAlpha: 0,
   smartCrosshairTarget: 'none',
+  smartHintPulse: false,
+  physicsLevel: DEFAULT_SETTINGS.physicsLevel,
 };
 
 export default function App() {
@@ -353,6 +388,20 @@ export default function App() {
       document.removeEventListener('webkitfullscreenchange', check);
       document.removeEventListener('msfullscreenchange', check);
     };
+  }, []);
+
+  // Auto-enter immersive fullscreen on first touch/pointer gesture on mobile
+  useEffect(() => {
+    const onFirstTouch = () => {
+      requestImmersiveFullscreen();
+    };
+    window.addEventListener('pointerdown', onFirstTouch, { once: true, passive: true });
+    window.addEventListener('touchstart', onFirstTouch, { once: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', onFirstTouch);
+      window.removeEventListener('touchstart', onFirstTouch);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const applyOrientationPreference = (mode: OrientationMode) => {
@@ -683,6 +732,7 @@ export default function App() {
     engineRef.current = engine;
     engine.setLowEndMode(DEFAULT_SETTINGS.lowEndMode);
     engine.setGraphics(DEFAULT_SETTINGS.graphics);
+    engine.setPhysicsLevel(DEFAULT_SETTINGS.physicsLevel);
     engine.setPerformanceProfile(DEFAULT_SETTINGS.targetFps, DEFAULT_SETTINGS.smartPerformance);
     engine.setMoveKeyBindings(DEFAULT_SETTINGS.moveKeyBindings);
     audio.setMusicVolume(DEFAULT_SETTINGS.musicVolume);
@@ -814,6 +864,7 @@ export default function App() {
       engineRef.current?.setSensitivity(next.sensitivity);
       engineRef.current?.setLowEndMode(next.lowEndMode);
       engineRef.current?.setGraphics(next.graphics);
+      engineRef.current?.setPhysicsLevel(next.physicsLevel);
       engineRef.current?.setPerformanceProfile(next.targetFps, next.smartPerformance);
       if (patch.moveKeyBindings) engineRef.current?.setMoveKeyBindings(next.moveKeyBindings);
       if (patch.controlMode) engineRef.current?.setControlMode(patch.controlMode);
@@ -825,7 +876,12 @@ export default function App() {
           // ignore storage quota errors
         }
       }
-      if (patch.moveKeyBindings || patch.crosshairShape || patch.crosshairSize !== undefined) {
+      if (
+        patch.moveKeyBindings ||
+        patch.crosshairShape ||
+        patch.crosshairSize !== undefined ||
+        patch.physicsLevel !== undefined
+      ) {
         try {
           window.localStorage.setItem(
             SETTINGS_STORAGE_KEY,
@@ -833,6 +889,7 @@ export default function App() {
               moveKeyBindings: next.moveKeyBindings,
               crosshairShape: next.crosshairShape,
               crosshairSize: next.crosshairSize,
+              physicsLevel: next.physicsLevel,
             }),
           );
         } catch {
@@ -1610,6 +1667,7 @@ export default function App() {
       {isPlayingActive && (() => {
         const px = Math.max(4, Math.round(4 + (settings.crosshairSize / 100) * 44));
         const activeTarget = hud.smartCrosshairTarget !== 'none' || Boolean(hud.prompt);
+        const hintPulse = Boolean(hud.smartHintPulse);
         const color =
           hud.smartCrosshairTarget === 'ally'
             ? '#7ce6ff'
@@ -1617,12 +1675,14 @@ export default function App() {
               ? '#ffd26a'
               : activeTarget
                 ? '#8af0be'
-                : 'rgba(232,242,238,0.72)';
-        const glow = activeTarget ? `drop-shadow(0 0 6px ${color})` : 'drop-shadow(0 0 2px rgba(0,0,0,0.9))';
+                : hintPulse
+                  ? '#fde68a'
+                  : 'rgba(232,242,238,0.72)';
+        const glow = activeTarget || hintPulse ? `drop-shadow(0 0 8px ${color})` : 'drop-shadow(0 0 2px rgba(0,0,0,0.9))';
         const shape = settings.crosshairShape;
         return (
           <div
-            className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 pointer-events-none transition-transform duration-100"
+            className={`fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 pointer-events-none transition-transform duration-100 ${hintPulse && !activeTarget ? 'animate-pulse' : ''}`}
             style={{ transform: `translate(-50%, -50%) scale(${activeTarget ? 1.18 : 1.0})`, filter: glow }}
           >
             <svg width={px} height={px} viewBox="0 0 40 40" fill="none">
@@ -1743,9 +1803,11 @@ export default function App() {
       {/* Shared Team Safe Box Modal */}
       {screen === 'playing' && hud.safeBoxOpenItems && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 pointer-events-auto">
-          <div
+          <DraggableScrollArea
             dir={settings.language === 'ar' ? 'rtl' : 'ltr'}
-            className="w-[310px] max-h-[85vh] modal-scroll rounded-xl border border-[rgba(92,228,196,0.48)] bg-[rgba(8,18,20,0.95)] p-4 flex flex-col gap-3"
+            maxHeightClassName="max-h-[85dvh]"
+            className="w-[310px] rounded-xl border border-[rgba(92,228,196,0.48)] bg-[rgba(8,18,20,0.95)]"
+            contentClassName="p-4 flex flex-col gap-3"
           >
             <div className="flex items-center justify-between">
               <span className="text-sm font-bold text-[#dcfaf0]">
@@ -1782,7 +1844,7 @@ export default function App() {
             >
               {settings.language === 'ar' ? 'إيداع الأداة المحددة' : 'Deposit Selected Item'}
             </button>
-          </div>
+          </DraggableScrollArea>
         </div>
       )}
 
@@ -1857,9 +1919,11 @@ export default function App() {
       {/* Companion Robot 10-Slot Storage Modal */}
       {screen === 'playing' && hud.robotStorageOpen && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 pointer-events-auto">
-          <div
+          <DraggableScrollArea
             dir={settings.language === 'ar' ? 'rtl' : 'ltr'}
-            className="w-[330px] max-h-[85vh] modal-scroll rounded-xl border border-[rgba(94,234,212,0.48)] bg-[rgba(8,18,22,0.95)] p-4 flex flex-col gap-3"
+            maxHeightClassName="max-h-[85dvh]"
+            className="w-[330px] rounded-xl border border-[rgba(94,234,212,0.48)] bg-[rgba(8,18,22,0.95)]"
+            contentClassName="p-4 flex flex-col gap-3"
           >
             <div className="flex items-center justify-between">
               <span className="text-sm font-bold text-[#dcfaf0]">
@@ -1900,7 +1964,7 @@ export default function App() {
             >
               {settings.language === 'ar' ? 'إيداع الأداة المحددة' : 'Deposit Selected Item'}
             </button>
-          </div>
+          </DraggableScrollArea>
         </div>
       )}
 

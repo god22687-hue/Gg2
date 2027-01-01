@@ -3,6 +3,7 @@ import { CollisionWorld } from './physics';
 import { InventoryItem } from './types';
 import { addAnimeOutline } from './animeStyle';
 import { AnimatedModelHandle, ModelRegistry, stripLegacyMeshes } from './ModelRegistry';
+import { PHYSICS_CONFIG, PHYSICS_PRESETS, PhysicsQualityLevel } from '../config/realisticPhysics';
 
 // Reusable module-scope scratch objects (Zero GC inside render loop)
 const _camPt = new THREE.Vector3();
@@ -154,7 +155,9 @@ export class BreakableAnimeWall {
   readonly blockSize = 0.42;
   private broken = false;
   private regenElapsed = 0;
-  private readonly regenDuration = 60.0; // exact 60s bottom-to-top regeneration
+  private readonly regenDuration = PHYSICS_CONFIG.WALL_REGEN_SEC; // exact 60s bottom-to-top regeneration
+  private physicsLevel: PhysicsQualityLevel = 'excellent';
+  private fpsRelief = false;
   private readonly centerX: number;
   private readonly baseY: number;
   private readonly centerZ: number;
@@ -202,6 +205,14 @@ export class BreakableAnimeWall {
 
   get isBroken(): boolean {
     return this.broken;
+  }
+
+  setPhysicsLevel(level: PhysicsQualityLevel): void {
+    this.physicsLevel = level;
+  }
+
+  setFpsRelief(active: boolean): void {
+    this.fpsRelief = active;
   }
 
   shatter(impactX: number, impactZ: number, dirX: number, dirZ: number): void {
@@ -264,7 +275,7 @@ export class BreakableAnimeWall {
         }
       } else {
         allIntact = false;
-        b.vel.y -= 13.5 * dt;
+        b.vel.y -= PHYSICS_CONFIG.GRAVITY_MAG * dt;
         b.pos.addScaledVector(b.vel, dt);
         b.rot.x += b.rotVel.x * dt;
         b.rot.y += b.rotVel.y * dt;
@@ -272,7 +283,7 @@ export class BreakableAnimeWall {
         const floorY = this.baseY + this.blockSize * 0.45;
         if (b.pos.y < floorY) {
           b.pos.y = floorY;
-          b.vel.y = -b.vel.y * 0.34;
+          b.vel.y = -b.vel.y * 0.36;
           b.vel.x *= 0.72;
           b.vel.z *= 0.72;
           b.rotVel.multiplyScalar(0.68);
@@ -287,11 +298,16 @@ export class BreakableAnimeWall {
   }
 
   private syncMatrices(): void {
+    const preset = PHYSICS_PRESETS[this.physicsLevel];
+    const skipRatio = preset.id === 'good' || this.fpsRelief ? 2 : 1;
     for (let i = 0; i < this.blocks.length; i++) {
       const b = this.blocks[i];
       _cubeDummy.position.copy(b.pos);
       _cubeDummy.rotation.copy(b.rot);
-      const s = b.state === 'regenerating' ? THREE.MathUtils.lerp(0.15, 1, b.regenProgress) : 1;
+      let s = b.state === 'regenerating' ? THREE.MathUtils.lerp(0.15, 1, b.regenProgress) : 1;
+      if (b.state === 'flying' && skipRatio > 1 && i % skipRatio === 1) {
+        s = 0.001;
+      }
       _cubeDummy.scale.setScalar(s);
       _cubeDummy.updateMatrix();
       this.instanced.setMatrixAt(i, _cubeDummy.matrix);
@@ -350,14 +366,18 @@ export class PersistentBloodSystem {
     side: THREE.DoubleSide,
   });
 
-  // Burst droplets
-  private readonly burstCount = 36;
+  private physicsLevel: PhysicsQualityLevel = 'excellent';
+  private readonly burstCount = 48;
   private readonly burstInst: THREE.InstancedMesh;
   private readonly burstGeo = new THREE.BoxGeometry(0.085, 0.085, 0.085);
   private readonly burstMat = new THREE.MeshBasicMaterial({ color: 0x8a070b });
   private readonly burstPos: THREE.Vector3[] = [];
   private readonly burstVel: THREE.Vector3[] = [];
   private readonly burstLife: number[] = [];
+
+  setPhysicsLevel(level: PhysicsQualityLevel): void {
+    this.physicsLevel = level;
+  }
 
   constructor(poolSize = 48) {
     for (let i = 0; i < poolSize; i++) {
@@ -401,6 +421,8 @@ export class PersistentBloodSystem {
     }
 
     if (burst) {
+      const mult = PHYSICS_PRESETS[this.physicsLevel].bloodDropletMult;
+      const targetDroplets = Math.max(4, Math.round(14 * mult));
       this.burstInst.visible = true;
       let bPlaced = 0;
       for (let i = 0; i < this.burstCount; i++) {
@@ -409,7 +431,7 @@ export class PersistentBloodSystem {
         this.burstVel[i].set((Math.random() - 0.5) * 4.8, 1.4 + Math.random() * 3.6, (Math.random() - 0.5) * 4.8);
         this.burstLife[i] = 0.85 + Math.random() * 0.6;
         bPlaced++;
-        if (bPlaced >= 14) break;
+        if (bPlaced >= targetDroplets) break;
       }
     }
   }
@@ -437,7 +459,7 @@ export class PersistentBloodSystem {
       }
       anyBurst = true;
       this.burstLife[i] -= dt;
-      this.burstVel[i].y -= 10.5 * dt;
+      this.burstVel[i].y -= PHYSICS_CONFIG.GRAVITY_MAG * dt;
       this.burstPos[i].addScaledVector(this.burstVel[i], dt);
       _cubeDummy.position.copy(this.burstPos[i]);
       _cubeDummy.rotation.set(this.burstLife[i] * 7, this.burstLife[i] * 5, 0);

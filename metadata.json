@@ -1,6 +1,6 @@
 {
-  "name": "Remix Gg",
-  "description": "Imported from GitHub",
+  "name": "الجناح الأخير — THE LAST WARD",
+  "description": "لعبة رعب وبقاء ثلاثية الأبعاد بالمنظور الأول داخل مستشفى مهجور.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
