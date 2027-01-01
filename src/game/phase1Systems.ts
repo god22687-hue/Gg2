@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CollisionWorld } from './physics';
 import { InventoryItem } from './types';
 import { addAnimeOutline } from './animeStyle';
+import { AnimatedModelHandle, ModelRegistry, stripLegacyMeshes } from './ModelRegistry';
 
 // Reusable module-scope scratch objects (Zero GC inside render loop)
 const _camPt = new THREE.Vector3();
@@ -512,6 +513,8 @@ export interface CompanionRobotEntity {
   wheelL: THREE.Mesh;
   wheelR: THREE.Mesh;
   headGroup: THREE.Group;
+  screenGroup: THREE.Group;
+  glbHandle: AnimatedModelHandle | null;
   dispose: () => void;
 }
 
@@ -577,22 +580,26 @@ export function createCompanionRobot(
   addAnimeOutline(torso, 1.038);
   group.add(torso);
 
-  // Front bezel frame + live CanvasTexture Chest Screen
+  // Front bezel frame + live CanvasTexture Chest Screen + Smart LED bar (preserved when robot.glb mounts!)
+  const screenGroup = new THREE.Group();
+  screenGroup.userData.preserveOnGlb = true;
+  group.add(screenGroup);
+
   const bezelGeo = new THREE.BoxGeometry(0.46, 0.3, 0.05);
   const bezel = new THREE.Mesh(bezelGeo, trimMat);
   bezel.position.set(0, 0.98, 0.23);
-  group.add(bezel);
+  screenGroup.add(bezel);
 
   const screenGeo = new THREE.PlaneGeometry(0.4, 0.24);
   const screenMesh = new THREE.Mesh(screenGeo, screenMat);
   screenMesh.position.set(0, 0.98, 0.258);
-  group.add(screenMesh);
+  screenGroup.add(screenMesh);
 
   // Smart Indicator LED bar above chest screen (orange blink when empty / green when heal ready)
   const ledBarGeo = new THREE.BoxGeometry(0.32, 0.036, 0.035);
   const ledBar = new THREE.Mesh(ledBarGeo, ledMat);
   ledBar.position.set(0, 1.16, 0.235);
-  group.add(ledBar);
+  screenGroup.add(ledBar);
 
   // Twin side stabilizer arms
   const armGeo = new THREE.CapsuleGeometry(0.055, 0.28, 4, 8);
@@ -637,6 +644,7 @@ export function createCompanionRobot(
   const ownerBeacon = new THREE.Mesh(beaconGeo, ownerBeaconMat);
   ownerBeacon.position.set(0, 1.82, 0);
   ownerBeacon.visible = false;
+  ownerBeacon.userData.preserveOnGlb = true;
   group.add(ownerBeacon);
 
   // Invisible generous raycast target
@@ -644,6 +652,7 @@ export function createCompanionRobot(
   const hitMat = new THREE.MeshBasicMaterial({ visible: false });
   const hitMesh = new THREE.Mesh(hitGeo, hitMat);
   hitMesh.position.y = 0.88;
+  hitMesh.userData.preserveOnGlb = true;
   group.add(hitMesh);
 
   group.position.set(x, y, z);
@@ -686,7 +695,11 @@ export function createCompanionRobot(
     wheelL,
     wheelR,
     headGroup,
+    screenGroup,
+    glbHandle: null,
     dispose: () => {
+      robot.glbHandle?.dispose();
+      robot.glbHandle = null;
       baseGeo.dispose();
       wheelGeo.dispose();
       waistGeo.dispose();
@@ -715,7 +728,34 @@ export function createCompanionRobot(
   };
 
   drawRobotChestScreen(robot, 0);
+  if (ModelRegistry.ready) {
+    attachRobotGlbModel(robot);
+  }
   return robot;
+}
+
+/**
+ * Replaces the procedural robot hull with real `/models/robot.glb` (~1.75m tall)
+ * while mounting the glowing interactive chest display screen & status LED directly onto its chest!
+ */
+export function attachRobotGlbModel(robot: CompanionRobotEntity): boolean {
+  if (robot.glbHandle) return true;
+  const handle = ModelRegistry.instantiate('robot', {
+    targetHeight: 1.75,
+    uniqueMaterials: false,
+  });
+  if (!handle) return false;
+
+  stripLegacyMeshes(robot.group);
+  robot.glbHandle = handle;
+  robot.group.add(handle.group);
+
+  // Position interactive glowing chest screen & LED cleanly in front of robot.glb torso
+  const chestZ = Math.max(0.24, handle.size.z * 0.44);
+  robot.screenGroup.position.set(0, 0.14, chestZ - 0.14);
+  robot.screenGroup.scale.setScalar(1.08);
+  robot.ownerBeacon.position.set(0, handle.size.y + 0.22, 0);
+  return true;
 }
 
 export function robotHasHealingItem(robot: CompanionRobotEntity): boolean {

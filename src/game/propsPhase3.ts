@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { ItemKind } from './types';
 import { MaterialPalette } from './props';
+import { AnimatedModelHandle, ModelRegistry, stripLegacyMeshes } from './ModelRegistry';
 
 const EXTRA_KEY_COLORS: Record<string, { color: number; emissive: number }> = {
   car_key: { color: 0x62b6d8, emissive: 0x10364a },
@@ -686,6 +687,7 @@ export function createStalkerModel(): {
   leftLeg: THREE.Group;
   rightLeg: THREE.Group;
   eyeMat: THREE.MeshStandardMaterial;
+  glbHandle?: AnimatedModelHandle | null;
 } {
   const group = new THREE.Group();
   const coatMat = new THREE.MeshStandardMaterial({ color: 0x171819, roughness: 0.94, metalness: 0.06 });
@@ -753,9 +755,10 @@ export function createStalkerModel(): {
   // Subtle menacing eye light cast forward
   const aura = new THREE.PointLight(0xff4c24, 0.65, 5.2, 1.8);
   aura.position.set(0, 1.8, 0.38);
+  aura.userData.preserveOnGlb = true;
   group.add(aura);
 
-  return { group, head, leftArm, rightArm, leftLeg, rightLeg, eyeMat };
+  return { group, head, leftArm, rightArm, leftLeg, rightLeg, eyeMat, glbHandle: null };
 }
 
 /**
@@ -765,6 +768,7 @@ export function createGuardDogModel(): {
   group: THREE.Group;
   legs: THREE.Mesh[];
   head: THREE.Group;
+  glbHandle?: AnimatedModelHandle | null;
 } {
   const group = new THREE.Group();
   const fur = new THREE.MeshStandardMaterial({ color: 0x221a16, roughness: 0.9 });
@@ -805,7 +809,7 @@ export function createGuardDogModel(): {
     legs.push(leg);
   }
 
-  return { group, legs, head };
+  return { group, legs, head, glbHandle: null };
 }
 
 /**
@@ -838,7 +842,7 @@ export function createSnakeModel(): THREE.Group {
 /**
  * Sudden Scare Crow (dark silhouette with hinged wings).
  */
-export function createCrowModel(): { group: THREE.Group; wingL: THREE.Mesh; wingR: THREE.Mesh } {
+export function createCrowModel(): { group: THREE.Group; wingL: THREE.Mesh; wingR: THREE.Mesh; glbHandle?: AnimatedModelHandle | null } {
   const group = new THREE.Group();
   const feather = new THREE.MeshStandardMaterial({ color: 0x101214, roughness: 0.85 });
   const body = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.32, 8), feather);
@@ -854,7 +858,7 @@ export function createCrowModel(): { group: THREE.Group; wingL: THREE.Mesh; wing
   const wingR = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.02, 0.18), feather);
   wingR.position.set(0.2, 0.02, 0);
   group.add(wingR);
-  return { group, wingL, wingR };
+  return { group, wingL, wingR, glbHandle: null };
 }
 
 /**
@@ -905,4 +909,71 @@ export function createCourtyardTree(bare: boolean): THREE.Group {
     }
   }
   return g;
+}
+
+// =========================================================================
+// GLB UPGRADE HELPERS (ghoul, dog, snake, scorpion, crow)
+// =========================================================================
+
+export function attachStalkerGlb(stalker: { group: THREE.Group; glbHandle?: AnimatedModelHandle | null }): boolean {
+  if (stalker.glbHandle) return true;
+  const handle = ModelRegistry.instantiate('ghoul', {
+    targetHeight: 2.05,
+    uniqueMaterials: true,
+  });
+  if (!handle) return false;
+  stripLegacyMeshes(stalker.group);
+  stalker.glbHandle = handle;
+  stalker.group.add(handle.group);
+  return true;
+}
+
+export function attachGuardDogGlb(dog: { group: THREE.Group; glbHandle?: AnimatedModelHandle | null }): boolean {
+  if (dog.glbHandle) return true;
+  const handle = ModelRegistry.instantiate('dog', {
+    targetHeight: 0.80,
+    uniqueMaterials: false,
+  });
+  if (!handle) return false;
+  stripLegacyMeshes(dog.group);
+  dog.glbHandle = handle;
+  dog.group.add(handle.group);
+  return true;
+}
+
+export function attachSnakeGlb(snake: { group: THREE.Group; glbHandle?: AnimatedModelHandle | null }): boolean {
+  if (snake.glbHandle) return true;
+  const handle = ModelRegistry.instantiate('snake', {
+    uniqueMaterials: false,
+  });
+  if (!handle) return false;
+  stripLegacyMeshes(snake.group);
+  snake.glbHandle = handle;
+  snake.group.add(handle.group);
+  return true;
+}
+
+export function attachScorpionGlb(scorpion: { group: THREE.Group; glbHandle?: AnimatedModelHandle | null }): boolean {
+  if (scorpion.glbHandle) return true;
+  const handle = ModelRegistry.instantiate('scorpion', {
+    uniqueMaterials: false,
+  });
+  if (!handle) return false;
+  stripLegacyMeshes(scorpion.group);
+  scorpion.glbHandle = handle;
+  scorpion.group.add(handle.group);
+  return true;
+}
+
+export function attachCrowGlb(crow: { group: THREE.Group; glbHandle?: AnimatedModelHandle | null }): boolean {
+  if (crow.glbHandle) return true;
+  const handle = ModelRegistry.instantiate('crow', {
+    targetHeight: 0.44,
+    uniqueMaterials: false,
+  });
+  if (!handle) return false;
+  stripLegacyMeshes(crow.group);
+  crow.glbHandle = handle;
+  crow.group.add(handle.group);
+  return true;
 }

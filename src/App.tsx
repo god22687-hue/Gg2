@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { CloudRain, Flag, Headphones, HeartPulse, Mic, MicOff, Moon, Pause, Snowflake, Users, Volume2, VolumeX } from 'lucide-react';
 import { HorrorAudioEngine } from './game/audio';
 import { HospitalEngine } from './game/HospitalEngine';
+import { ModelLoadProgress } from './game/ModelRegistry';
 import { MultiplayerManager, MultiplayerMember } from './game/multiplayer';
 import {
   ActiveKeypadData,
@@ -299,6 +300,17 @@ export default function App() {
   const [toastText, setToastText] = useState<string | null>(null);
   const [warming, setWarming] = useState(false);
   const [warmProgress, setWarmProgress] = useState(0);
+  const [modelProgress, setModelProgress] = useState<ModelLoadProgress>({
+    loaded: 0,
+    total: 17,
+    percent: 0,
+    currentId: null,
+    currentLabelAr: 'جارٍ تحضير المجسمات ثلاثية الأبعاد...',
+    currentLabelEn: 'Preparing 3D models...',
+    done: false,
+    loadedIds: [],
+    failedIds: [],
+  });
   const [isPortrait, setIsPortrait] = useState(() => window.innerHeight > window.innerWidth);
   const [hudLayout, setHudLayout] = useState<HudLayoutConfig>(() =>
     loadHudLayout(window.innerHeight > window.innerWidth),
@@ -614,6 +626,9 @@ export default function App() {
         setActiveModal('none');
         setToastText(null);
         setScreen('caught');
+      },
+      onModelProgress: (progress) => {
+        setModelProgress(progress);
       },
       onFKeyPressed: (code) => {
         const action = fKeysRef.current[code];
@@ -1175,8 +1190,56 @@ export default function App() {
         </button>
       )}
 
+      {/* Real 3D GLB Models Loading Progress Overlay (shown cleanly until all 17 models finish) */}
+      {!modelProgress.done && (
+        <div
+          dir={settings.language === 'ar' ? 'rtl' : 'ltr'}
+          className="fixed inset-0 z-[70] flex flex-col items-center justify-center bg-[#040708] px-6 text-center"
+        >
+          <div className="w-full max-w-md rounded-xl border border-[rgba(126,240,206,0.28)] bg-[#081012] p-6 shadow-2xl space-y-4">
+            <div className="space-y-1">
+              <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#eef4f1]">
+                {strings.titleAr}
+              </h1>
+              <p className="font-mono-num text-[11px] tracking-[0.28em] text-[#7ef0ce]">
+                {strings.subtitleEn}
+              </p>
+            </div>
+
+            <div className="space-y-2 pt-1">
+              <div className="flex items-center justify-between text-xs text-[#cde2db]">
+                <span>
+                  {settings.language === 'ar'
+                    ? `جارٍ تحميل: ${modelProgress.currentLabelAr}`
+                    : `Loading: ${modelProgress.currentLabelEn}`}
+                </span>
+                <span className="font-mono-num text-[#7ef0ce] font-semibold">
+                  {modelProgress.loaded} / {modelProgress.total}
+                </span>
+              </div>
+
+              <div className="w-full h-2.5 rounded-full bg-[#101c1f] overflow-hidden border border-[rgba(126,240,206,0.2)]">
+                <div
+                  className="h-full bg-gradient-to-r from-[#2fa889] to-[#7ef0ce] transition-all duration-150"
+                  style={{ width: `${Math.max(4, modelProgress.percent)}%` }}
+                />
+              </div>
+
+              <div className="flex items-center justify-between text-[11px] text-[#7e9a92]">
+                <span>
+                  {settings.language === 'ar'
+                    ? 'ضبط المقاسات والإضاءة والحركات...'
+                    : 'Normalizing scale, lighting & animations...'}
+                </span>
+                <span className="font-mono-num text-[#d8ece5]">{modelProgress.percent}%</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Mandatory Player Name Entry Gate (shown FIRST before Single Player / Multiplayer menu!) */}
-      {screen === 'menu' && !playerNameConfirmed && (
+      {modelProgress.done && screen === 'menu' && !playerNameConfirmed && (
         <div
           dir={settings.language === 'ar' ? 'rtl' : 'ltr'}
           className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#000000]/96 px-4 text-center"

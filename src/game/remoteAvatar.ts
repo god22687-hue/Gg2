@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { PlayerPosePayload } from './multiplayer';
 import { EmoteKind } from './types';
 import { addAnimeOutline, getAnimeGradientMap } from './animeStyle';
+import { AnimatedModelHandle, ModelRegistry, PLAYER_MODEL_IDS } from './ModelRegistry';
 
 export interface SurvivorProfile {
   key: 'sarah' | 'mark' | 'david' | 'daniel' | 'emily';
@@ -162,6 +163,8 @@ export class RemoteSurvivorAvatar {
   readonly id: string;
   readonly group = new THREE.Group();
   readonly profile: SurvivorProfile;
+  readonly profileIndex: number;
+  private glbHandle: AnimatedModelHandle | null = null;
 
   private readonly rigScale = new THREE.Group();
   private readonly hipsPivot = new THREE.Group();
@@ -250,7 +253,8 @@ export class RemoteSurvivorAvatar {
   constructor(id: string, name: string, colorHex: string, explicitProfileIdx?: number) {
     this.id = id;
     this.memberName = name;
-    this.profile = SURVIVOR_PROFILES[resolveProfileIndex(id, name, explicitProfileIdx)];
+    this.profileIndex = resolveProfileIndex(id, name, explicitProfileIdx);
+    this.profile = SURVIVOR_PROFILES[this.profileIndex];
 
     const p = this.profile;
     this.rigScale.scale.setScalar(p.heightScale);
@@ -836,6 +840,50 @@ export class RemoteSurvivorAvatar {
         }
       }
     });
+
+    // Immediately upgrade to real GLB model if ModelRegistry already loaded
+    if (ModelRegistry.ready) {
+      this.attachGlbModel();
+    }
+  }
+
+  /**
+   * Swaps out the old procedural anatomy for the real player1..5.glb model
+   * while preserving flashlight, beam, overhead name badge, revive halo, and recall device.
+   */
+  attachGlbModel(): boolean {
+    if (this.glbHandle) return true;
+    const modelId = PLAYER_MODEL_IDS[this.profileIndex % PLAYER_MODEL_IDS.length];
+    const targetHeight = 1.75 * THREE.MathUtils.clamp(this.profile.heightScale, 0.94, 1.06);
+    const handle = ModelRegistry.instantiate(modelId, {
+      targetHeight,
+      uniqueMaterials: true,
+    });
+    if (!handle) return false;
+
+    this.glbHandle = handle;
+    handle.group.position.set(0, 0, 0);
+    this.group.add(handle.group);
+
+    // Re-parent functional attachments onto group so old rigScale can be cleanly removed
+    this.nameSprite.position.set(0, targetHeight + 0.26, 0);
+    this.group.add(this.nameSprite);
+
+    this.recallDeviceRig.position.set(0, targetHeight * 0.56, 0);
+    this.group.add(this.recallDeviceRig);
+
+    this.flashlightSpot.position.set(0.24, targetHeight * 0.68, 0.24);
+    this.flashlightTarget.position.set(0.24, targetHeight * 0.66, 8.0);
+    this.group.add(this.flashlightSpot);
+    this.group.add(this.flashlightTarget);
+    this.beamMesh.position.set(0.24, targetHeight * 0.68, 1.15);
+    this.group.add(this.beamMesh);
+
+    // Hide & remove old procedural anatomy so zero blocky/legacy meshes remain
+    this.rigScale.visible = false;
+    this.rigScale.removeFromParent();
+    this.bodyToonMats.length = 0;
+    return true;
   }
 
   get currentFloorIdx(): number {
@@ -928,6 +976,86 @@ export class RemoteSurvivorAvatar {
 
     const moving = this.smoothSpeed > 0.18;
     const runFactor = THREE.MathUtils.clamp((this.smoothSpeed - 1.8) / 2.2, 0, 1);
+
+    // Fast path for real GLB avatar models (AnimationMixer + smooth procedural bob/sway/tilt)
+    if (this.glbHandle) {
+      const h = this.glbHandle.size.y;
+      if (this.carriedById) {
+        this.glbHandle.inner.position.y = THREE.MathUtils.damp(this.glbHandle.inner.position.y, 1.15, 12, dt);
+        this.glbHandle.inner.rotation.x = THREE.MathUtils.damp(this.glbHandle.inner.rotation.x, 1.48, 12, dt);
+        this.reviveRing.visible = true;
+        this.nameSprite.position.y = THREE.MathUtils.damp(this.nameSprite.position.y, h + 0.25, 10, dt);
+        this.flashlightSpot.intensity = 0;
+        this.lensMat.color.setHex(0x2a2c2e);
+        this.beamMesh.visible = false;
+      } else if (this.ridingGurneyId) {
+        this.glbHandle.inner.position.y = THREE.MathUtils.damp(this.glbHandle.inner.position.y, 0.55, 12, dt);
+        this.glbHandle.inner.rotation.x = THREE.MathUtils.damp(this.glbHandle.inner.rotation.x, -0.45, 12, dt);
+        this.reviveRing.visible = false;
+        this.nameSprite.position.y = THREE.MathUtils.damp(this.nameSprite.position.y, h * 0.9, 10, dt);
+        const active = this.flashlightOn && !this.hiding;
+        this.flashlightSpot.intensity = active ? 4.4 : 0;
+        this.lensMat.color.setHex(active ? 0xfff8dc : 0x2a2c2e);
+        this.beamMesh.visible = active;
+      } else if (this.downed) {
+        this.glbHandle.inner.position.y = THREE.MathUtils.damp(this.glbHandle.inner.position.y, 0.16, 10, dt);
+        this.glbHandle.inner.rotation.x = THREE.MathUtils.damp(this.glbHandle.inner.rotation.x, -1.42, 10, dt);
+        this.reviveRing.visible = true;
+        const pulse = 1.0 + Math.sin(this.breathPhase * 3.5) * 0.14;
+        this.reviveRing.scale.set(pulse, pulse, 1);
+        this.nameSprite.position.y = THREE.MathUtils.damp(this.nameSprite.position.y, 1.05, 10, dt);
+        this.flashlightSpot.intensity = 0;
+        this.lensMat.color.setHex(0x2a2c2e);
+        this.beamMesh.visible = false;
+      } else {
+        this.reviveRing.visible = false;
+        if (this.activeEmote) {
+          this.emoteTimer -= dt;
+          this.emoteTime += dt;
+          const t = this.emoteTime;
+          if (this.activeEmote === 'dance') {
+            this.glbHandle.inner.position.y = Math.abs(Math.sin(t * 8.5)) * 0.12;
+            this.glbHandle.inner.rotation.z = Math.sin(t * 4.25) * 0.14;
+            this.glbHandle.inner.rotation.y = Math.sin(t * 4.25) * 0.35;
+          } else if (this.activeEmote === 'wave' || this.activeEmote === 'salute') {
+            this.glbHandle.inner.rotation.z = Math.sin(t * 6.0) * 0.08;
+          } else if (this.activeEmote === 'laugh') {
+            this.glbHandle.inner.rotation.x = Math.sin(t * 14.0) * 0.09;
+          }
+          if (this.emoteTimer <= 0) {
+            this.activeEmote = null;
+            this.glbHandle.inner.rotation.set(0, 0, 0);
+          }
+        } else {
+          this.glbHandle.update(dt, {
+            speed: this.smoothSpeed,
+            moving,
+            crouching: this.crouching,
+            phaseOffset: this.breathPhase,
+          });
+        }
+        this.nameSprite.position.y = THREE.MathUtils.damp(
+          this.nameSprite.position.y,
+          this.crouching ? h * 0.78 + 0.24 : h + 0.24,
+          10,
+          dt,
+        );
+        const active = this.flashlightOn && !this.hiding;
+        this.flashlightSpot.intensity = active ? 4.4 : 0;
+        this.lensMat.color.setHex(active ? 0xfff8dc : 0x2a2c2e);
+        this.beamMesh.visible = active;
+      }
+
+      if (this.hitBodyTimer > 0) {
+        this.hitBodyTimer = Math.max(0, this.hitBodyTimer - dt);
+        this.glbHandle.setEmissiveFlash(0xe61c1c, this.hitBodyTimer > 0 ? 0.95 : 0);
+      }
+      if (this.hitNameTimer > 0) {
+        this.hitNameTimer = Math.max(0, this.hitNameTimer - dt);
+        (this.nameSprite.material as THREE.SpriteMaterial).color.setHex(this.hitNameTimer > 0 ? 0xff3b30 : 0xffffff);
+      }
+      return;
+    }
 
     let hipY = this.crouching ? 0.68 : 0.92;
     let hipSwingL = 0;
@@ -1175,6 +1303,8 @@ export class RemoteSurvivorAvatar {
   }
 
   dispose(): void {
+    this.glbHandle?.dispose();
+    this.glbHandle = null;
     this.group.removeFromParent();
     for (const d of this.disposables) {
       d.dispose();

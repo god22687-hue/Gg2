@@ -32,7 +32,15 @@ import {
   MaterialPalette,
 } from './props';
 import { createDynamicCodeNoteTexture, createPhase2ItemMesh } from './propsPhase2';
-import { createCrowModel, createStalkerModel } from './propsPhase3';
+import {
+  attachCrowGlb,
+  attachGuardDogGlb,
+  attachScorpionGlb,
+  attachSnakeGlb,
+  attachStalkerGlb,
+  createCrowModel,
+  createStalkerModel,
+} from './propsPhase3';
 import {
   BASEMENT_FLOOR_IDX,
   BASEMENT_Y,
@@ -57,6 +65,7 @@ import {
 } from './worldSystems';
 import { CctvMonitorWall } from './cctvSystem';
 import {
+  attachRobotGlbModel,
   BreakableAnimeWall,
   clampCameraAwayFromWalls,
   CompanionRobotEntity,
@@ -91,6 +100,14 @@ import {
 import { createProceduralTextures, ECGScreenTexture, ProceduralTextureSet } from './textures';
 import { PersistedPlayerState, PlayerPosePayload, WorldSyncEvent } from './multiplayer';
 import {
+  attachBacteriaGlb,
+  attachBatSwarmGlb,
+  attachGhostGlb,
+  attachGorillaGlb,
+  attachHauntedWheelchairGlb,
+  attachMannequinGlb,
+  attachStatueGlb,
+  attachZombieGlb,
   BackroomsEntityModel,
   BatSwarmEntity,
   buildRooftopArena,
@@ -123,6 +140,7 @@ import {
   ZOMBIE_TIMER_SECONDS,
 } from './bossAndHorror';
 import { GroundCrackAndFireFX } from './animeStyle';
+import { AnimatedModelHandle, ModelLoadProgress, ModelRegistry } from './ModelRegistry';
 import { RemoteSurvivorAvatar, SURVIVOR_PROFILES } from './remoteAvatar';
 import {
   ActiveKeypadData,
@@ -279,6 +297,7 @@ export interface EngineCallbacks {
   onRespawnStart?: (dayCount: number, text: string) => void;
   onElevatorOpen?: (currentFloorIdx: number) => void;
   onFKeyPressed?: (code: FKeyCode) => void;
+  onModelProgress?: (progress: ModelLoadProgress) => void;
 }
 
 // Pre-allocated scratch helpers (zero GC in loop)
@@ -564,6 +583,7 @@ export class HospitalEngine {
   private crowTriggered = false;
   private crowTimer = 0;
   private owlTimer = 8.0;
+  private readonly ambientCrows: { handle: AnimatedModelHandle; floorIdx: number; cx: number; cy: number; cz: number; radius: number; speed: number; angle: number }[] = [];
 
   private health = 100;
   private isHiding = false;
@@ -977,7 +997,7 @@ export class HospitalEngine {
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.02;
+    this.scene.environmentIntensity = 0.42; // Crisp PBR readability for GLB models in dark corridors & flashlight!
     pmrem.dispose();
 
     // Dynamic FOV: wider on portrait phones so narrow corridors feel clear & comfortable
@@ -1350,9 +1370,74 @@ export class HospitalEngine {
       this.renderer.compile(this.scene, this.camera);
     }
 
+    // Start unified async GLB loader (17 models + optional wheelchair.glb) with live progress callback
+    void ModelRegistry.loadAll((progress) => {
+      if (!this.disposed) this.callbacks.onModelProgress?.(progress);
+    }).then(() => {
+      if (!this.disposed) this.bindAllGlbModels();
+    });
+
     this.bindEvents();
     this.lastFrameMs = performance.now();
     this.loop(this.lastFrameMs);
+  }
+
+  /**
+   * Swaps every legacy procedural character, boss, robot, monster, animal, and bat swarm
+   * to the real auto-normalized, grounded GLB models once ModelRegistry finishes loading.
+   */
+  private bindAllGlbModels(): void {
+    // 1. 5 Unified Survivors (Lobby / Intro Cutscene / Remote Multiplayer players)
+    for (const av of this.introFighters) av.attachGlbModel();
+    this.remoteAvatars.forEach((av) => av.attachGlbModel());
+
+    // 2. Rooftop Gorilla Boss (~3.2m) & Giant Zombie (~2.3m) & Petrified Rooftop Statue
+    attachGorillaGlb(this.gorillaModel);
+    attachZombieGlb(this.zombieModel);
+    attachStatueGlb(this.rooftop);
+
+    // 3. 3 Interactive Companion Robots (~1.75m with glowing interactive chest screen)
+    for (const rb of this.robots) attachRobotGlbModel(rb);
+
+    // 4. Hallway Monsters & Entities
+    attachStalkerGlb(this.stalkerModel);
+    attachBacteriaGlb(this.bacteriaModel);
+    for (const gh of this.ghosts) attachGhostGlb(gh.model);
+    for (const mn of this.mannequins) attachMannequinGlb(mn);
+
+    // 5. Bat Swarms (single draw call InstancedMesh using real bat.glb geometry!)
+    for (const bs of this.batSwarms) attachBatSwarmGlb(bs);
+
+    // 6. Haunted Wheelchairs (uses wheelchair.glb if uploaded, otherwise realistic spoked wheelchair)
+    for (const wc of this.hauntedWheelchairs) attachHauntedWheelchairGlb(wc);
+
+    // 7. Courtyard Guard Dog (~0.8m), Basement Snakes (~0.4m), Scorpions (~0.36m), Scare Crow (~0.44m)
+    attachGuardDogGlb(this.phase3.guardDog);
+    for (const sn of this.phase3.snakes) attachSnakeGlb(sn);
+    for (const sc of this.phase3.scorpions) attachScorpionGlb(sc);
+    attachCrowGlb(this.crowObj);
+
+    // 8. Ambient circling crows on Rooftop & Courtyard forest using crow.glb
+    if (this.ambientCrows.length === 0 && ModelRegistry.has('crow')) {
+      const crowDefs: [number, number, number, number, number, number][] = [
+        [ROOF_FLOOR_IDX, -4.0, ROOF_Y + 4.8, 0.5, 6.8, 0.65],
+        [ROOF_FLOOR_IDX, 5.2, ROOF_Y + 5.6, -2.5, 5.4, -0.55],
+        [COURTYARD_FLOOR_IDX, -38.0, COURTYARD_Y + 5.8, 6.0, 9.2, 0.48],
+        [COURTYARD_FLOOR_IDX, -44.0, COURTYARD_Y + 6.5, 11.0, 7.6, -0.62],
+      ];
+      for (let i = 0; i < crowDefs.length; i++) {
+        const [fIdx, cx, cy, cz, radius, speed] = crowDefs[i];
+        const handle = ModelRegistry.instantiate('crow', { targetHeight: 0.46 });
+        if (!handle) continue;
+        handle.group.position.set(cx + radius, cy, cz);
+        this.scene.add(handle.group);
+        this.ambientCrows.push({ handle, floorIdx: fIdx, cx, cy, cz, radius, speed, angle: i * 1.57 });
+      }
+    }
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
   }
 
   private optimizeSceneForMobile60Fps(): void {
@@ -7148,6 +7233,7 @@ export class HospitalEngine {
       this.gorillaModel.leftArm.rotation.x = -0.8 + Math.sin(t * 7.5) * 0.7;
       this.gorillaModel.rightArm.rotation.x = -0.8 - Math.sin(t * 7.5) * 0.7;
       this.gorillaModel.jaw.rotation.x = 0.25 + Math.abs(Math.sin(t * 5)) * 0.22;
+      this.gorillaModel.glbHandle?.update(rawDt, { speed: 2.0, moving: true, attacking: true });
       for (let i = 0; i < this.introFighters.length; i++) {
         this.introFighters[i].update(rawDt, 14);
       }
@@ -8467,10 +8553,15 @@ export class HospitalEngine {
     if (!this.gorillaDead) {
       if (this.gorillaFlashTimer > 0) {
         this.gorillaFlashTimer -= dt;
-        this.gorillaModel.furMat.emissive.setHex(this.gorillaPurplePhase ? 0x6212a8 : 0x8a1010);
-        this.gorillaModel.furMat.emissiveIntensity = this.gorillaFlashTimer > 0 ? 1.6 : 0;
+        const gHex = this.gorillaPurplePhase ? 0x6212a8 : 0x8a1010;
+        const gInt = this.gorillaFlashTimer > 0 ? 1.6 : 0;
+        this.gorillaModel.furMat.emissive.setHex(gHex);
+        this.gorillaModel.furMat.emissiveIntensity = gInt;
+        this.gorillaModel.glbHandle?.setEmissiveFlash(gHex, gInt);
       } else {
-        this.gorillaModel.furMat.emissiveIntensity = this.gorillaPurplePhase ? 0.25 : 0;
+        const gInt = this.gorillaPurplePhase ? 0.25 : 0;
+        this.gorillaModel.furMat.emissiveIntensity = gInt;
+        this.gorillaModel.glbHandle?.setEmissiveFlash(this.gorillaPurplePhase ? 0x6212a8 : 0x000000, gInt);
       }
       if (this.gorillaAttackCooldown > 0) this.gorillaAttackCooldown -= dt;
 
@@ -8528,6 +8619,7 @@ export class HospitalEngine {
         this.gorillaModel.jaw.rotation.x = 0.22 + Math.sin(this.elapsed * 6) * 0.14;
         this.gorillaModel.group.position.set(this.gorillaX, ROOF_Y, this.gorillaZ);
         this.gorillaModel.group.rotation.y = this.gorillaYaw;
+        this.gorillaModel.glbHandle?.update(dt, { speed, moving: dist > 1.45, attacking: dist < 2.3 });
 
         if (dist < 1.9 && this.gorillaAttackCooldown <= 0 && !this.downed && this.gorillaRecoverTimer <= 0) {
           this.gorillaAttackCooldown = 2.6;
@@ -8559,6 +8651,7 @@ export class HospitalEngine {
       this.zombieModel.group.visible = true;
       this.zombieModel.group.position.set(ax, zy, az);
       this.zombieModel.group.rotation.y = this.zombieYaw;
+      this.zombieModel.glbHandle?.update(dt, { speed: 1.5, moving: false, attacking: true });
 
       const fx = Math.sin(this.zombieYaw);
       const fz = Math.cos(this.zombieYaw);
@@ -8697,6 +8790,7 @@ export class HospitalEngine {
         const zy = this.zombieFloorIdx === ROOF_FLOOR_IDX ? ROOF_Y : -this.zombieFloorIdx * 4.0;
         this.zombieModel.group.position.set(this.zombieX, zy, this.zombieZ);
         this.zombieModel.group.rotation.y = this.zombieYaw;
+        this.zombieModel.glbHandle?.update(dt, { speed, moving: zLen > 0.3 && speed > 0.05, attacking: canSee && zDist < 2.1 });
 
         if (sameFloor && this.isHiding && !this.hideSawWarning && zDist < 7.5) {
           this.heartbeatTimer -= dt;
@@ -8734,6 +8828,7 @@ export class HospitalEngine {
         }
         gh.model.group.position.set(gh.x, -gh.floorIdx * 4.0, gh.z);
         gh.model.group.lookAt(this.playerX, -gh.floorIdx * 4.0 + 1.4, this.playerZ);
+        gh.model.glbHandle?.update(dt, { speed: 3.8, moving: true, attacking: true });
         if (gd < 1.05 && !this.downed) {
           gh.hostile = false;
           gh.activeTimer = 0;
@@ -8754,6 +8849,7 @@ export class HospitalEngine {
         gh.x += Math.sin(this.elapsed * 3) * 1.4 * dt;
         gh.model.group.position.set(gh.x, -gh.floorIdx * 4.0 + Math.sin(this.elapsed * 6) * 0.12, gh.z);
         gh.model.group.lookAt(this.playerX, -gh.floorIdx * 4.0 + 1.4, this.playerZ);
+        gh.model.glbHandle?.update(dt, { speed: 1.2, moving: false });
         if (gh.activeTimer <= 0) gh.model.group.visible = false;
       } else {
         gh.model.group.visible = false;
@@ -8841,6 +8937,7 @@ export class HospitalEngine {
           mn.yaw = Math.atan2(dx, dz);
           mn.group.position.set(mn.x, -mn.floorIdx * 4.0, mn.z);
           mn.group.rotation.y = mn.yaw;
+          mn.glbHandle?.update(dt, { speed: stepSpd, moving: true });
           mn.stepTimer -= dt;
           if (mn.stepTimer <= 0) {
             mn.stepTimer = 0.55;
@@ -8943,6 +9040,7 @@ export class HospitalEngine {
       this.bacteriaModel.rightLeg.rotation.x = Math.sin(this.bacteriaPhase) * 0.35;
       this.bacteriaModel.group.position.set(this.bacteriaX, -this.bacteriaFloorIdx * 4.0, this.bacteriaZ);
       this.bacteriaModel.group.rotation.y = this.bacteriaYaw;
+      this.bacteriaModel.glbHandle?.update(dt, { speed: 2.0, moving: true });
     }
 
     // 11. Distorted Clown (Floor 1 corridor — Red Flashlight does NOT attract it!)
@@ -9261,6 +9359,7 @@ export class HospitalEngine {
     const stalkerBaseY = this.stalkerFloorIdx === COURTYARD_FLOOR_IDX ? COURTYARD_Y : -this.stalkerFloorIdx * 4.0;
     this.stalkerModel.group.position.set(this.stalkerX, stalkerBaseY, this.stalkerZ);
     this.stalkerModel.group.rotation.y = this.stalkerYaw;
+    this.stalkerModel.glbHandle?.update(dt, { speed, moving: dLen > 0.35, attacking: this.stalkerState === 'chase' && dist < 2.2 });
 
     // Large Clawed Creature Footprints
     const sMove = Math.hypot(this.stalkerX - this.stalkerLastPrintX, this.stalkerZ - this.stalkerLastPrintZ);
@@ -9380,6 +9479,7 @@ export class HospitalEngine {
         dog.yaw = Math.atan2(dx, dz);
         dog.group.position.set(dog.x, 0, dog.z);
         dog.group.rotation.y = dog.yaw;
+        dog.glbHandle?.update(dt, { speed, moving: true, attacking: speed > 2.5 });
         dog.legs.forEach((leg, i) => {
           leg.rotation.x = Math.sin(this.elapsed * 10 + (i % 2) * Math.PI) * 0.45;
         });
@@ -9406,7 +9506,50 @@ export class HospitalEngine {
       const flap = Math.sin(this.crowTimer * 28) * 0.7;
       this.crowObj.wingL.rotation.z = flap;
       this.crowObj.wingR.rotation.z = -flap;
+      this.crowObj.glbHandle?.update(dt, { flying: true, speed: 6.5 });
       if (this.crowTimer >= 1.8) this.crowObj.group.visible = false;
+    }
+
+    // 5. Snakes GLB slither animation
+    if (this.activeFloorIdx === BASEMENT_FLOOR_IDX) {
+      for (const sn of this.phase3.snakes) {
+        if (sn.repelTimer <= 0) {
+          sn.glbHandle?.update(dt, { slithering: true, moving: true, speed: 0.9 });
+        }
+      }
+    }
+
+    // 6. Scorpions patrol & bite (Basement & Courtyard using real scorpion.glb)
+    for (const sc of this.phase3.scorpions) {
+      if (sc.floorIdx !== this.activeFloorIdx) continue;
+      if (sc.biteCooldown > 0) sc.biteCooldown -= dt;
+      const t = this.elapsed * 0.65 + sc.phaseOffset;
+      const nx = sc.homeX + Math.sin(t) * 1.4;
+      const nz = sc.homeZ + Math.cos(t * 0.85) * 1.1;
+      sc.yaw = Math.atan2(nx - sc.x, nz - sc.z);
+      sc.x = nx;
+      sc.z = nz;
+      sc.group.position.set(sc.x, 0, sc.z);
+      sc.group.rotation.y = sc.yaw;
+      sc.glbHandle?.update(dt, { slithering: true, moving: true, speed: 1.0, phaseOffset: sc.phaseOffset });
+      if (Math.hypot(this.playerX - sc.x, this.playerZ - sc.z) < 0.82 && sc.biteCooldown <= 0) {
+        sc.biteCooldown = 3.5;
+        this.damagePlayer(15, 'snake_bite');
+      }
+    }
+
+    // 7. Ambient circling crows (Rooftop & Courtyard forest using crow.glb)
+    for (const ac of this.ambientCrows) {
+      const vis = ac.floorIdx === this.activeFloorIdx || this.mode === 'intro';
+      ac.handle.group.visible = vis;
+      if (!vis) continue;
+      ac.angle += ac.speed * dt;
+      const ax = ac.cx + Math.cos(ac.angle) * ac.radius;
+      const az = ac.cz + Math.sin(ac.angle) * ac.radius;
+      const ay = ac.cy + Math.sin(ac.angle * 2.1) * 0.45;
+      ac.handle.group.position.set(ax, ay, az);
+      ac.handle.group.rotation.y = ac.speed >= 0 ? -ac.angle : -ac.angle + Math.PI;
+      ac.handle.update(dt, { flying: true, speed: 4.5, phaseOffset: ac.radius });
     }
   }
 
@@ -10144,6 +10287,7 @@ export class HospitalEngine {
       rb.group.position.set(rb.x, rb.y, rb.z);
       rb.group.rotation.y = rb.yaw;
       rb.headGroup.rotation.y = Math.sin(this.elapsed * 0.9 + rb.homeX) * 0.14;
+      rb.glbHandle?.update(dt, { speed: moveSpeed, moving: moveSpeed > 0.05, phaseOffset: rb.homeX });
 
       if (refreshScreens && rb.floorIdx === this.activeFloorIdx) {
         drawRobotChestScreen(rb, this.elapsed);
@@ -10218,12 +10362,21 @@ export class HospitalEngine {
 
     this.clearRemotePlayers();
     this.rooftop.dispose();
+    this.gorillaModel.glbHandle?.dispose();
     this.gorillaModel.dispose();
+    this.zombieModel.glbHandle?.dispose();
     this.zombieModel.dispose();
-    for (const gh of this.ghosts) gh.model.dispose();
-    for (const wc of this.hauntedWheelchairs) wc.dispose();
+    this.stalkerModel.glbHandle?.dispose();
+    for (const ac of this.ambientCrows) ac.handle.dispose();
+    for (const sc of this.phase3.scorpions) sc.glbHandle?.dispose();
+    for (const sn of this.phase3.snakes) sn.glbHandle?.dispose();
+    this.phase3.guardDog.glbHandle?.dispose();
+    this.crowObj.glbHandle?.dispose();
+    for (const gh of this.ghosts) { gh.model.glbHandle?.dispose(); gh.model.dispose(); }
+    for (const wc of this.hauntedWheelchairs) { wc.glbHandle?.dispose(); wc.dispose(); }
     for (const bs of this.batSwarms) bs.dispose();
-    for (const mn of this.mannequins) mn.dispose();
+    for (const mn of this.mannequins) { mn.glbHandle?.dispose(); mn.dispose(); }
+    this.bacteriaModel.glbHandle?.dispose();
     this.bacteriaModel.dispose();
     this.clownModel.dispose();
     this.mimicShadow.dispose();

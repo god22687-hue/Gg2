@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { addAnimeOutline, getAnimeGradientMap } from './animeStyle';
 import { CollisionWorld } from './physics';
+import { AnimatedModelHandle, ModelRegistry, stripLegacyMeshes } from './ModelRegistry';
 
 export const ROOF_FLOOR_IDX = 6;
 export const ROOF_Y = 4.0;
@@ -38,6 +39,7 @@ export interface GorillaBossModel {
   rightLeg: THREE.Group;
   furMat: THREE.MeshStandardMaterial | THREE.MeshToonMaterial;
   eyeMat: THREE.MeshStandardMaterial;
+  glbHandle?: AnimatedModelHandle | null;
   dispose: () => void;
 }
 
@@ -50,6 +52,7 @@ export interface ZombieModel {
   leftLeg: THREE.Group;
   rightLeg: THREE.Group;
   eyeMat: THREE.MeshStandardMaterial;
+  glbHandle?: AnimatedModelHandle | null;
   dispose: () => void;
 }
 
@@ -58,6 +61,7 @@ export interface GhostModel {
   leftArm: THREE.Mesh;
   rightArm: THREE.Mesh;
   shroudMat: THREE.MeshStandardMaterial;
+  glbHandle?: AnimatedModelHandle | null;
   dispose: () => void;
 }
 
@@ -76,6 +80,7 @@ export interface HauntedWheelchairEntity {
   group: THREE.Group;
   wheelL: THREE.Mesh;
   wheelR: THREE.Mesh;
+  glbHandle?: AnimatedModelHandle | null;
   dispose: () => void;
 }
 
@@ -90,6 +95,7 @@ export interface BatSwarmEntity {
   mesh: THREE.InstancedMesh;
   origins: THREE.Vector3[];
   phases: number[];
+  glbActive?: boolean;
   dispose: () => void;
 }
 
@@ -109,6 +115,7 @@ export interface MannequinEntity {
   group: THREE.Group;
   leftArm: THREE.Group;
   rightArm: THREE.Group;
+  glbHandle?: AnimatedModelHandle | null;
   dispose: () => void;
 }
 
@@ -712,14 +719,17 @@ function createRooftopStatue(): {
   const baseGeo = new THREE.BoxGeometry(1.72, 0.44, 1.72);
   const base = new THREE.Mesh(baseGeo, stoneMat);
   base.position.y = 0.22;
+  base.userData.preserveOnGlb = true;
   statueGroup.add(base);
   const plinthGeo = new THREE.BoxGeometry(1.26, 0.56, 1.26);
   const plinth = new THREE.Mesh(plinthGeo, darkMat);
   plinth.position.y = 0.72;
+  plinth.userData.preserveOnGlb = true;
   statueGroup.add(plinth);
   const runeGeo = new THREE.BoxGeometry(0.96, 0.12, 1.28);
   const rune = new THREE.Mesh(runeGeo, runeMat);
   rune.position.y = 0.72;
+  rune.userData.preserveOnGlb = true;
   statueGroup.add(rune);
 
   // Petrified Giant Zombie Silhouette (matching the living Zombie brute inside!)
@@ -770,6 +780,7 @@ function createRooftopStatue(): {
     ch.scale.set(sc, sc * 0.8, sc);
     ch.userData.basePos = ch.position.clone();
     ch.userData.dir = new THREE.Vector3(Math.cos(a), 0.35 + (i % 3) * 0.22, Math.sin(a)).normalize();
+    ch.userData.preserveOnGlb = true;
     statueGroup.add(ch);
     rockChunks.push(ch);
   }
@@ -1188,41 +1199,75 @@ export function createHauntedWheelchair(
   const gownMat = new THREE.MeshStandardMaterial({ color: 0x5c6964, roughness: 0.88 });
   const bloodMat = new THREE.MeshStandardMaterial({ color: 0x6c0c0c, roughness: 0.4 });
 
-  const seatGeo = new THREE.BoxGeometry(0.54, 0.08, 0.5);
+  const seatGeo = new THREE.BoxGeometry(0.52, 0.05, 0.46);
   const seat = new THREE.Mesh(seatGeo, rubberMat);
-  seat.position.set(0, 0.5, 0);
+  seat.position.set(0, 0.48, 0.02);
   group.add(seat);
-  const backGeo = new THREE.BoxGeometry(0.52, 0.58, 0.08);
+  const backGeo = new THREE.BoxGeometry(0.50, 0.48, 0.05);
   const back = new THREE.Mesh(backGeo, gownMat);
-  back.position.set(0, 0.8, -0.22);
+  back.position.set(0, 0.74, -0.22);
+  back.rotation.x = -0.1;
   group.add(back);
 
-  const wheelGeo = new THREE.TorusGeometry(0.32, 0.032, 8, 16);
-  const wheelL = new THREE.Mesh(wheelGeo, chromeMat);
-  wheelL.position.set(-0.31, 0.34, -0.04);
-  wheelL.rotation.y = Math.PI / 2;
-  group.add(wheelL);
-  const wheelR = new THREE.Mesh(wheelGeo, chromeMat);
-  wheelR.position.set(0.31, 0.34, -0.04);
-  wheelR.rotation.y = Math.PI / 2;
-  group.add(wheelR);
+  const wheelGeo = new THREE.TorusGeometry(0.30, 0.026, 8, 20);
+  const rimGeo = new THREE.TorusGeometry(0.24, 0.008, 6, 16);
+  const spokeGeo = new THREE.CylinderGeometry(0.005, 0.005, 0.56, 6);
+  const makeWheel = (sx: number) => {
+    const w = new THREE.Mesh(wheelGeo, rubberMat);
+    w.position.set(sx, 0.30, -0.06);
+    w.rotation.y = Math.PI / 2;
+    const rim = new THREE.Mesh(rimGeo, chromeMat);
+    rim.position.z = sx > 0 ? 0.028 : -0.028;
+    w.add(rim);
+    for (let s = 0; s < 4; s++) {
+      const sp = new THREE.Mesh(spokeGeo, chromeMat);
+      sp.rotation.z = (s / 4) * Math.PI;
+      w.add(sp);
+    }
+    group.add(w);
+    return w;
+  };
+  const wheelL = makeWheel(-0.31);
+  const wheelR = makeWheel(0.31);
 
-  // Slumped realistic corpse sitting in wheelchair
-  const torsoGeo = new THREE.BoxGeometry(0.38, 0.52, 0.24);
+  const casterGeo = new THREE.TorusGeometry(0.075, 0.018, 6, 12);
+  for (const sx of [-0.25, 0.25]) {
+    const caster = new THREE.Mesh(casterGeo, rubberMat);
+    caster.position.set(sx, 0.085, 0.29);
+    caster.rotation.y = Math.PI / 2;
+    group.add(caster);
+    const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.36, 6), chromeMat);
+    arm.rotation.x = Math.PI / 2;
+    arm.position.set(sx, 0.66, 0.02);
+    group.add(arm);
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.16, 6), rubberMat);
+    handle.rotation.x = Math.PI / 2;
+    handle.position.set(sx, 0.96, -0.32);
+    group.add(handle);
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.56, 6), chromeMat);
+    post.position.set(sx, 0.72, -0.24);
+    group.add(post);
+  }
+
+  // Sculpted slumped corpse sitting in wheelchair (rounded capsules, zero BoxGeometry!)
+  const torsoGeo = new THREE.CapsuleGeometry(0.16, 0.32, 6, 10);
   const corpseTorso = new THREE.Mesh(torsoGeo, gownMat);
+  corpseTorso.scale.set(1.12, 1.0, 0.78);
   corpseTorso.position.set(0, 0.78, -0.02);
-  corpseTorso.rotation.x = 0.22;
+  corpseTorso.rotation.x = 0.26;
   group.add(corpseTorso);
-  const bloodGeo = new THREE.BoxGeometry(0.24, 0.2, 0.25);
+  const bloodGeo = new THREE.SphereGeometry(0.12, 8, 6);
   const stain = new THREE.Mesh(bloodGeo, bloodMat);
-  stain.position.set(0, 0.8, 0.02);
+  stain.scale.set(1.1, 0.9, 0.45);
+  stain.position.set(0, 0.80, 0.09);
   group.add(stain);
-  const headGeo = new THREE.SphereGeometry(0.145, 8, 8);
+  const headGeo = new THREE.SphereGeometry(0.135, 10, 10);
   const head = new THREE.Mesh(headGeo, corpseSkin);
+  head.scale.set(0.92, 1.12, 0.95);
   head.position.set(0.05, 1.12, 0.14);
   head.rotation.z = -0.35;
   group.add(head);
-  const limbGeo = new THREE.CapsuleGeometry(0.055, 0.42, 3, 6);
+  const limbGeo = new THREE.CapsuleGeometry(0.052, 0.42, 4, 8);
   const legL = new THREE.Mesh(limbGeo, corpseSkin);
   legL.position.set(-0.12, 0.36, 0.28);
   legL.rotation.x = 0.9;
@@ -1238,10 +1283,10 @@ export function createHauntedWheelchair(
 
   return {
     id, floorIdx, startX, startZ, targetX, targetZ, x: startX, z: startZ, yaw,
-    state: 'idle', speed: 6.4, group, wheelL, wheelR,
+    state: 'idle', speed: 6.4, group, wheelL, wheelR, glbHandle: null,
     dispose: () => {
-      seatGeo.dispose(); backGeo.dispose(); wheelGeo.dispose(); torsoGeo.dispose();
-      bloodGeo.dispose(); headGeo.dispose(); limbGeo.dispose();
+      seatGeo.dispose(); backGeo.dispose(); wheelGeo.dispose(); rimGeo.dispose(); spokeGeo.dispose(); casterGeo.dispose();
+      torsoGeo.dispose(); bloodGeo.dispose(); headGeo.dispose(); limbGeo.dispose();
       chromeMat.dispose(); rubberMat.dispose(); corpseSkin.dispose(); gownMat.dispose(); bloodMat.dispose();
     },
   };
@@ -1349,6 +1394,7 @@ export interface BackroomsEntityModel {
   rightArm: THREE.Group;
   leftLeg: THREE.Group;
   rightLeg: THREE.Group;
+  glbHandle?: AnimatedModelHandle | null;
   dispose: () => void;
 }
 
@@ -1868,3 +1914,113 @@ export function createDoorBarricadeVisual(): THREE.Group {
   return g;
 }
 
+// =========================================================================
+// GLB MODEL UPGRADE HELPERS (auto-normalized, grounded, zero legacy meshes)
+// =========================================================================
+
+export function attachGorillaGlb(model: GorillaBossModel): boolean {
+  if (model.glbHandle) return true;
+  const handle = ModelRegistry.instantiate('gorilla', {
+    targetHeight: 3.20,
+    uniqueMaterials: true,
+  });
+  if (!handle) return false;
+  stripLegacyMeshes(model.group);
+  model.glbHandle = handle;
+  model.group.add(handle.group);
+  return true;
+}
+
+export function attachZombieGlb(model: ZombieModel): boolean {
+  if (model.glbHandle) return true;
+  const handle = ModelRegistry.instantiate('zombie', {
+    targetHeight: 2.30,
+    uniqueMaterials: true,
+  });
+  if (!handle) return false;
+  model.group.scale.setScalar(1.0); // Reset legacy 1.16 scale — GLB is auto-normalized to 2.30m!
+  stripLegacyMeshes(model.group);
+  model.glbHandle = handle;
+  model.group.add(handle.group);
+  return true;
+}
+
+export function attachStatueGlb(rooftop: RooftopBuildResult): boolean {
+  if (rooftop.statueGroup.userData.glbMounted) return true;
+  const handle = ModelRegistry.instantiate('zombie', {
+    targetHeight: 2.30,
+    stoneStatue: true,
+  });
+  if (!handle) return false;
+  stripLegacyMeshes(rooftop.statueGroup);
+  handle.group.position.set(0, 1.0, 0); // Grounded flush atop the plinth (y = 0.72 + 0.28)
+  rooftop.statueGroup.add(handle.group);
+  rooftop.statueGroup.userData.glbMounted = true;
+  return true;
+}
+
+export function attachGhostGlb(model: GhostModel): boolean {
+  if (model.glbHandle) return true;
+  const handle = ModelRegistry.instantiate('ghost', {
+    targetHeight: 1.95,
+    ghostly: true,
+    uniqueMaterials: true,
+  });
+  if (!handle) return false;
+  stripLegacyMeshes(model.group);
+  model.glbHandle = handle;
+  model.group.add(handle.group);
+  return true;
+}
+
+export function attachMannequinGlb(mn: MannequinEntity): boolean {
+  if (mn.glbHandle) return true;
+  const handle = ModelRegistry.instantiate('mannequin', {
+    targetHeight: 1.80,
+    uniqueMaterials: false,
+  });
+  if (!handle) return false;
+  stripLegacyMeshes(mn.group);
+  mn.glbHandle = handle;
+  mn.group.add(handle.group);
+  return true;
+}
+
+export function attachBacteriaGlb(model: BackroomsEntityModel): boolean {
+  if (model.glbHandle) return true;
+  const handle = ModelRegistry.instantiate('bacteria', {
+    targetHeight: 2.95,
+    uniqueMaterials: false,
+  });
+  if (!handle) return false;
+  stripLegacyMeshes(model.group);
+  model.glbHandle = handle;
+  model.group.add(handle.group);
+  return true;
+}
+
+export function attachBatSwarmGlb(bs: BatSwarmEntity): boolean {
+  if (bs.glbActive) return true;
+  const asset = ModelRegistry.getAsset('bat');
+  if (!asset?.batGeometry || !asset?.batMaterial) return false;
+  bs.mesh.geometry.dispose();
+  bs.mesh.geometry = asset.batGeometry.clone();
+  if (bs.mesh.material instanceof THREE.Material) bs.mesh.material.dispose();
+  bs.mesh.material = asset.batMaterial.clone();
+  bs.mesh.frustumCulled = false;
+  bs.glbActive = true;
+  return true;
+}
+
+export function attachHauntedWheelchairGlb(wc: HauntedWheelchairEntity): boolean {
+  if (wc.glbHandle) return true;
+  const handle = ModelRegistry.instantiate('wheelchair', {
+    targetHeight: 1.02,
+    uniqueMaterials: false,
+  });
+  if (!handle) return false;
+  stripLegacyMeshes(wc.group);
+  wc.glbHandle = handle;
+  wc.group.add(handle.group);
+  return true;
+}

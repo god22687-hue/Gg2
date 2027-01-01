@@ -16,6 +16,7 @@ import {
 } from './propsPhase3';
 import { ProceduralTextureSet } from './textures';
 import { ContainerRecord, DoorRecord, SpawnedItemSpec } from './hospitalBuilder';
+import { AnimatedModelHandle } from './ModelRegistry';
 
 export const BASEMENT_FLOOR_IDX = 4;
 export const BASEMENT_Y = -16.0;
@@ -76,6 +77,21 @@ export interface SnakeRecord {
   repelTimer: number;
   biteCooldown: number;
   group: THREE.Group;
+  glbHandle?: AnimatedModelHandle | null;
+}
+
+export interface ScorpionRecord {
+  id: string;
+  floorIdx: number;
+  homeX: number;
+  homeZ: number;
+  x: number;
+  z: number;
+  yaw: number;
+  biteCooldown: number;
+  phaseOffset: number;
+  group: THREE.Group;
+  glbHandle?: AnimatedModelHandle | null;
 }
 
 export interface HideSpotRecord {
@@ -133,6 +149,7 @@ export interface Phase3WorldResult {
   panels: ServicePanelRecord[];
   traps: BearTrapRecord[];
   snakes: SnakeRecord[];
+  scorpions: ScorpionRecord[];
   hideSpots: HideSpotRecord[];
   gate: GateState;
   generator: GeneratorState;
@@ -140,6 +157,7 @@ export interface Phase3WorldResult {
     group: THREE.Group;
     legs: THREE.Mesh[];
     head: THREE.Group;
+    glbHandle?: AnimatedModelHandle | null;
     homeX: number;
     homeZ: number;
     x: number;
@@ -171,6 +189,7 @@ export function buildBasementAndCourtyard(
   const panels: ServicePanelRecord[] = [];
   const traps: BearTrapRecord[] = [];
   const snakes: SnakeRecord[] = [];
+  const scorpions: ScorpionRecord[] = [];
   const hideSpots: HideSpotRecord[] = [];
 
   // =========================================================================
@@ -510,6 +529,30 @@ export function buildBasementAndCourtyard(
       repelTimer: 0,
       biteCooldown: 0,
       group: s,
+      glbHandle: null,
+    });
+  }
+
+  // 2 Venomous Scorpions in Basement (populated with scorpion.glb)
+  for (const [scId, scX, scZ] of [
+    ['scorp_b1_1', -4.2, 8.8] as const,
+    ['scorp_b1_2', 7.4, 3.6] as const,
+  ]) {
+    const sg = new THREE.Group();
+    sg.position.set(scX, 0, scZ);
+    basementGroup.add(sg);
+    scorpions.push({
+      id: scId,
+      floorIdx: BASEMENT_FLOOR_IDX,
+      homeX: scX,
+      homeZ: scZ,
+      x: scX,
+      z: scZ,
+      yaw: Math.random() * Math.PI * 2,
+      biteCooldown: 0,
+      phaseOffset: Math.random() * Math.PI * 2,
+      group: sg,
+      glbHandle: null,
     });
   }
 
@@ -769,6 +812,29 @@ export function buildBasementAndCourtyard(
     meatPos: null as THREE.Vector3 | null,
   };
 
+  // 2 Venomous Scorpions in Courtyard grass (populated with scorpion.glb)
+  for (const [scId, scX, scZ] of [
+    ['scorp_cy_1', -34.5, 4.2] as const,
+    ['scorp_cy_2', -46.8, 12.6] as const,
+  ]) {
+    const sg = new THREE.Group();
+    sg.position.set(scX, 0, scZ);
+    courtyardGroup.add(sg);
+    scorpions.push({
+      id: scId,
+      floorIdx: COURTYARD_FLOOR_IDX,
+      homeX: scX,
+      homeZ: scZ,
+      x: scX,
+      z: scZ,
+      yaw: Math.random() * Math.PI * 2,
+      biteCooldown: 0,
+      phaseOffset: Math.random() * Math.PI * 2,
+      group: sg,
+      glbHandle: null,
+    });
+  }
+
   // =========================================================================
   // 3. BEAR TRAPS (2 in Basement, 1 in Courtyard grass!)
   // =========================================================================
@@ -808,6 +874,7 @@ export function buildBasementAndCourtyard(
     panels,
     traps,
     snakes,
+    scorpions,
     hideSpots,
     gate,
     generator: {
