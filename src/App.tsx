@@ -44,6 +44,7 @@ import { TouchControls } from './components/TouchControls';
 import { MultiplayerModal, MultiplayerStatus } from './components/MultiplayerModal';
 import { HudCustomizer } from './components/HudCustomizer';
 import { DraggableScrollArea } from './components/DraggableScrollArea';
+import { DevDirectorStudio } from './components/DevDirectorStudio';
 import { HudLayoutConfig, loadHudLayout, resetHudLayout, saveHudLayout } from './game/hudLayout';
 
 const FKEY_STORAGE_KEY = 'lastward_fkey_bindings_v1';
@@ -307,6 +308,15 @@ export default function App() {
       return false;
     }
   });
+  const [devUnlocked, setDevUnlocked] = useState<boolean>(() => {
+    try {
+      const saved = (window.localStorage.getItem('lastward_player_name_v1') || '').trim().toUpperCase();
+      return saved === 'DEV_ADMIN';
+    } catch {
+      return false;
+    }
+  });
+  const devTapTimesRef = useRef<number[]>([]);
   const [screen, setScreen] = useState<ScreenMode>('menu');
   const [settings, setSettings] = useState<GameSettings>(DEFAULT_SETTINGS);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
@@ -1074,6 +1084,36 @@ export default function App() {
     setScreen('menu');
   };
 
+  const handleDevSecretTap = () => {
+    const now = Date.now();
+    const recent = devTapTimesRef.current.filter((t) => now - t < 2400);
+    recent.push(now);
+    devTapTimesRef.current = recent;
+    if (recent.length >= 5) {
+      devTapTimesRef.current = [];
+      setDevUnlocked(true);
+      audioRef.current?.playUiTick();
+      setToastText(
+        settings.language === 'ar'
+          ? 'تم فتح وضع المطوّر والمخرج 🎬'
+          : 'Dev Director Mode Unlocked 🎬',
+      );
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = window.setTimeout(() => setToastText(null), 2800);
+    }
+  };
+
+  const handleEnterDevDirector = () => {
+    requestImmersiveFullscreen();
+    audioRef.current?.unlock();
+    audioRef.current?.playUiTick();
+    setPaused(false);
+    setActiveModal('none');
+    setToastText(null);
+    engineRef.current?.enterDevDirectorMode();
+    setScreen('dev_director');
+  };
+
   const isPlayingActive = screen === 'playing' && !paused && activeModal === 'none';
 
   return (
@@ -1321,10 +1361,17 @@ export default function App() {
                 maxLength={14}
                 autoFocus
                 value={nameInputDraft}
-                onChange={(e) => setNameInputDraft(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setNameInputDraft(val);
+                  if (val.trim().toUpperCase() === 'DEV_ADMIN') {
+                    setDevUnlocked(true);
+                  }
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && nameInputDraft.trim().length > 0) {
                     const clean = nameInputDraft.trim().slice(0, 14);
+                    if (clean.toUpperCase() === 'DEV_ADMIN') setDevUnlocked(true);
                     setPlayerName(clean);
                     setPlayerNameConfirmed(true);
                     try {
@@ -1340,12 +1387,32 @@ export default function App() {
                 className="w-full h-11 px-3.5 rounded border border-[rgba(126,240,206,0.45)] bg-[#060b0c] text-sm text-[#eef6f3] placeholder-[#526660] outline-none focus:border-[#7ef0ce]"
               />
             </div>
+            {devUnlocked && (
+              <button
+                type="button"
+                onClick={() => {
+                  const clean = (nameInputDraft.trim() || 'DEV_ADMIN').slice(0, 14);
+                  setPlayerName(clean);
+                  setPlayerNameConfirmed(true);
+                  try {
+                    window.localStorage.setItem('lastward_player_name_v1', clean);
+                  } catch {
+                    // ignore
+                  }
+                  handleEnterDevDirector();
+                }}
+                className="w-full h-11 rounded border-2 border-[#facc15] bg-gradient-to-r from-[#120d02] via-[#2b1f04] to-[#120d02] hover:brightness-115 active:scale-[0.98] text-[#fef08a] font-bold text-sm shadow-[0_0_20px_rgba(250,204,21,0.35)] cursor-pointer transition-all"
+              >
+                {settings.language === 'ar' ? 'وضع المطوّر والمخرج 🎬' : 'Dev Director Mode 🎬'}
+              </button>
+            )}
             <button
               type="button"
               disabled={nameInputDraft.trim().length === 0}
               onClick={() => {
                 const clean = nameInputDraft.trim().slice(0, 14);
                 if (!clean) return;
+                if (clean.toUpperCase() === 'DEV_ADMIN') setDevUnlocked(true);
                 setPlayerName(clean);
                 setPlayerNameConfirmed(true);
                 try {
@@ -1411,8 +1478,40 @@ export default function App() {
               setActiveModal('controls');
             }}
             onToggleFullscreen={requestImmersiveFullscreen}
+            devUnlocked={devUnlocked}
+            onDevTitleTap={handleDevSecretTap}
+            onEnterDevDirector={handleEnterDevDirector}
           />
         </>
+      )}
+
+      {/* Secret Dev Director & Free-Cam Studio */}
+      {screen === 'dev_director' && (
+        <DevDirectorStudio
+          language={settings.language}
+          onMoveInput={(x, y) => engineRef.current?.setJoystick(x, y)}
+          onLookDelta={(dx, dy) => engineRef.current?.addLookDelta(dx, dy)}
+          onVerticalInput={(v) => engineRef.current?.setDevVerticalInput(v)}
+          onSpeedChange={(spd) => engineRef.current?.setDevFlySpeed(spd)}
+          onTeleport={(spot) => engineRef.current?.teleportDevCamera(spot)}
+          onPlaceCctv={(slot) => engineRef.current!.placeDirectorCctvCamera(slot)}
+          getCctvPlacements={() =>
+            engineRef.current ? engineRef.current.getDirectorCctvPlacements() : [null, null, null, null]
+          }
+          getCameraReadout={() =>
+            engineRef.current
+              ? engineRef.current.getDevCameraReadout()
+              : { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, targetX: 0, targetY: 0, targetZ: 0, previewActive: false }
+          }
+          onStartPreview={(kfs, onEnd) =>
+            engineRef.current ? engineRef.current.startDevPreview(kfs, onEnd) : false
+          }
+          onStopPreview={() => engineRef.current?.stopDevPreview()}
+          onExit={() => {
+            engineRef.current?.exitDevDirectorMode();
+            setScreen('menu');
+          }}
+        />
       )}
 
       {/* Minimal Top HUD + Diegetic Floor/Wing Plaque */}
@@ -1706,10 +1805,10 @@ export default function App() {
       })()}
 
       {/* Transient Notification Message */}
-      {toastText && screen === 'playing' && (
+      {toastText && (screen === 'playing' || screen === 'menu') && (
         <div
           dir={settings.language === 'ar' ? 'rtl' : 'ltr'}
-          className="fixed top-15 left-1/2 -translate-x-1/2 z-30 pointer-events-none px-4 py-1.5 rounded bg-[rgba(6,11,12,0.9)] border border-[rgba(186,204,198,0.28)] text-[#e2ece8] text-xs sm:text-sm font-medium whitespace-nowrap max-w-[92vw] truncate"
+          className="fixed top-15 left-1/2 -translate-x-1/2 z-[60] pointer-events-none px-4 py-1.5 rounded bg-[rgba(6,11,12,0.92)] border border-[rgba(250,204,21,0.55)] text-[#fef08a] text-xs sm:text-sm font-semibold whitespace-nowrap max-w-[92vw] truncate shadow-xl"
         >
           {toastText}
         </div>
@@ -2207,6 +2306,9 @@ export default function App() {
           onUploadIntroAudio={handleUploadIntroAudio}
           onUploadBgmAudio={handleUploadBgmAudio}
           onClose={handleCloseModal}
+          devUnlocked={devUnlocked}
+          onDevTitleTap={handleDevSecretTap}
+          onEnterDevDirector={handleEnterDevDirector}
         />
       )}
 

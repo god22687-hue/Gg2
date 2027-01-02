@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { CctvCameraPlacement } from './types';
 
 export interface CctvEntityPos {
   x: number;
@@ -37,13 +38,16 @@ export class CctvMonitorWall {
   private focusMode = 0; // 0 = 4-split, 1..4 = zoomed single feed
   private lastDraw = 0;
   readonly kind: 'director' | 'guard';
-  private readonly feeds: readonly [string, string, string, string];
+  private readonly feeds: [string, string, string, string];
+  private readonly customPlacements: (CctvCameraPlacement | null)[] = [null, null, null, null];
+  private readonly customSnapshots: (HTMLCanvasElement | null)[] = [null, null, null, null];
+  private lastSnapshot: CctvSnapshot | null = null;
 
   constructor(kind: 'director' | 'guard') {
     this.kind = kind;
     this.feeds =
       kind === 'director'
-        ? ['CAM-4E // HALL', 'CAM-4W // WARD', 'CAM-3 // CORRIDOR', 'CAM-2/1 // LOWER']
+        ? ['CAM-1 // F3', 'CAM-2 // ROOF', 'CAM-3 // B1', 'CAM-4 // YARD']
         : ['EXT-STREET', 'EXT-GATE', 'EXT-YARD', 'CAM-P01 // PARKING'];
 
     this.canvas = document.createElement('canvas');
@@ -118,7 +122,40 @@ export class CctvMonitorWall {
     return this.feeds[this.focusMode - 1] ?? this.feeds[0];
   }
 
+  setCameraPlacement(
+    slot: 0 | 1 | 2 | 3,
+    placement: CctvCameraPlacement,
+    snapshotCanvas?: HTMLCanvasElement | null,
+  ): void {
+    this.customPlacements[slot] = placement;
+    if (snapshotCanvas) {
+      this.customSnapshots[slot] = snapshotCanvas;
+    }
+    this.feeds[slot] = `CAM-${slot + 1} // SET`;
+    this.lastDraw = -10;
+    if (this.lastSnapshot) {
+      this.renderFeed(this.lastSnapshot);
+    } else {
+      this.renderFeed({
+        elapsed: 0,
+        players: [],
+        stalker: { x: 0, z: 5.78, floorIdx: 4, color: '#ff4d4d', size: 6 },
+        zombie: null,
+        dog: null,
+        ghosts: [],
+        wingPowered: [true, true, true, true, true, true, true, true],
+        moonPhase: 'full',
+        weatherType: 'rain',
+      });
+    }
+  }
+
+  getCameraPlacements(): (CctvCameraPlacement | null)[] {
+    return this.customPlacements.slice();
+  }
+
   update(elapsed: number, snapshot: CctvSnapshot, force = false): void {
+    this.lastSnapshot = snapshot;
     // Throttle cleanly to ~5 Hz so phone CPU stays cool
     if (!force && elapsed - this.lastDraw < 0.2) return;
     this.lastDraw = elapsed;
@@ -181,48 +218,58 @@ export class CctvMonitorWall {
     const powerIdx = this.kind === 'director' ? Math.min(7, camIdx * 2) : -1;
     const isDim = powerIdx >= 0 && !snap.wingPowered[powerIdx];
 
-    ctx.fillStyle = isBloodMoon ? '#1c090a' : isDim ? '#06090a' : '#0b1414';
-    ctx.fillRect(ox, oy, w, h);
+    const placed = this.customPlacements[camIdx];
+    const snapCanvas = this.customSnapshots[camIdx];
 
-    // Draw schematic corridor/courtyard architectural lines
-    ctx.strokeStyle = isBloodMoon ? 'rgba(200,82,82,0.28)' : 'rgba(130,185,170,0.22)';
-    ctx.lineWidth = 1.5;
-
-    if (this.kind === 'director') {
-      // Corridor schematic box
-      ctx.strokeRect(ox + w * 0.08, oy + h * 0.28, w * 0.84, h * 0.44);
-      // Room doorway ticks
-      for (let r = 1; r <= 4; r++) {
-        const rx = ox + w * (0.08 + r * 0.168);
-        ctx.beginPath();
-        ctx.moveTo(rx, oy + h * 0.24);
-        ctx.lineTo(rx, oy + h * 0.28);
-        ctx.moveTo(rx, oy + h * 0.72);
-        ctx.lineTo(rx, oy + h * 0.76);
-        ctx.stroke();
-      }
-    } else if (camIdx === 3) {
-      // Basement P parking bays
-      ctx.strokeRect(ox + w * 0.08, oy + h * 0.22, w * 0.84, h * 0.56);
-      for (let p = 0; p < 3; p++) {
-        const px = ox + w * (0.16 + p * 0.26);
-        ctx.fillStyle = 'rgba(70,86,92,0.35)';
-        ctx.fillRect(px, oy + h * 0.3, w * 0.14, h * 0.18);
-      }
+    if (snapCanvas) {
+      // Real 3D WebGL feed captured directly from the Director's placed CCTV angle
+      ctx.drawImage(snapCanvas, ox, oy, w, h);
+      ctx.fillStyle = 'rgba(20, 62, 52, 0.16)';
+      ctx.fillRect(ox, oy, w, h);
     } else {
-      // Exterior Street / Gate / Courtyard
-      ctx.fillStyle = 'rgba(40,56,52,0.24)';
-      ctx.fillRect(ox, oy + h * 0.44, w, h * 0.18);
-      ctx.strokeRect(ox + w * 0.12, oy + h * 0.22, w * 0.76, h * 0.58);
-      // Animated rain/snow streaks inside exterior feeds
-      if (snap.weatherType === 'rain' || snap.weatherType === 'snow') {
-        ctx.fillStyle =
-          snap.weatherType === 'rain' ? 'rgba(148,195,232,0.38)' : 'rgba(235,244,255,0.48)';
-        for (let i = 0; i < 12; i++) {
-          const sx = ox + ((i * 37 + snap.elapsed * (snap.weatherType === 'rain' ? 28 : 11)) % w);
-          const sy = oy + ((i * 23 + snap.elapsed * (snap.weatherType === 'rain' ? 95 : 22)) % h);
-          if (snap.weatherType === 'rain') ctx.fillRect(sx, sy, 1, 7);
-          else ctx.fillRect(sx, sy, 2, 2);
+      ctx.fillStyle = isBloodMoon ? '#1c090a' : isDim ? '#06090a' : '#0b1414';
+      ctx.fillRect(ox, oy, w, h);
+
+      // Draw schematic corridor/courtyard architectural lines
+      ctx.strokeStyle = isBloodMoon ? 'rgba(200,82,82,0.28)' : 'rgba(130,185,170,0.22)';
+      ctx.lineWidth = 1.5;
+
+      if (this.kind === 'director') {
+        // Corridor schematic box
+        ctx.strokeRect(ox + w * 0.08, oy + h * 0.28, w * 0.84, h * 0.44);
+        // Room doorway ticks
+        for (let r = 1; r <= 4; r++) {
+          const rx = ox + w * (0.08 + r * 0.168);
+          ctx.beginPath();
+          ctx.moveTo(rx, oy + h * 0.24);
+          ctx.lineTo(rx, oy + h * 0.28);
+          ctx.moveTo(rx, oy + h * 0.72);
+          ctx.lineTo(rx, oy + h * 0.76);
+          ctx.stroke();
+        }
+      } else if (camIdx === 3) {
+        // Basement P parking bays
+        ctx.strokeRect(ox + w * 0.08, oy + h * 0.22, w * 0.84, h * 0.56);
+        for (let p = 0; p < 3; p++) {
+          const px = ox + w * (0.16 + p * 0.26);
+          ctx.fillStyle = 'rgba(70,86,92,0.35)';
+          ctx.fillRect(px, oy + h * 0.3, w * 0.14, h * 0.18);
+        }
+      } else {
+        // Exterior Street / Gate / Courtyard
+        ctx.fillStyle = 'rgba(40,56,52,0.24)';
+        ctx.fillRect(ox, oy + h * 0.44, w, h * 0.18);
+        ctx.strokeRect(ox + w * 0.12, oy + h * 0.22, w * 0.76, h * 0.58);
+        // Animated rain/snow streaks inside exterior feeds
+        if (snap.weatherType === 'rain' || snap.weatherType === 'snow') {
+          ctx.fillStyle =
+            snap.weatherType === 'rain' ? 'rgba(148,195,232,0.38)' : 'rgba(235,244,255,0.48)';
+          for (let i = 0; i < 12; i++) {
+            const sx = ox + ((i * 37 + snap.elapsed * (snap.weatherType === 'rain' ? 28 : 11)) % w);
+            const sy = oy + ((i * 23 + snap.elapsed * (snap.weatherType === 'rain' ? 95 : 22)) % h);
+            if (snap.weatherType === 'rain') ctx.fillRect(sx, sy, 1, 7);
+            else ctx.fillRect(sx, sy, 2, 2);
+          }
         }
       }
     }
@@ -243,10 +290,10 @@ export class CctvMonitorWall {
 
     const matchesFeed = (floorIdx: number, x: number): boolean => {
       if (this.kind === 'director') {
-        if (camIdx === 0) return floorIdx === 0 && x >= 0;
-        if (camIdx === 1) return floorIdx === 0 && x < 0;
-        if (camIdx === 2) return floorIdx === 1;
-        return floorIdx === 2 || floorIdx === 3;
+        if (camIdx === 0) return floorIdx === 1;
+        if (camIdx === 1) return floorIdx === 6;
+        if (camIdx === 2) return floorIdx === 4;
+        return floorIdx === 5;
       }
       if (camIdx === 3) return floorIdx === 4; // Parking Basement P
       return floorIdx === 5; // Courtyard / Gate / Street
@@ -255,42 +302,65 @@ export class CctvMonitorWall {
     const bounds: [number, number, number, number] =
       this.kind === 'director'
         ? camIdx === 0
-          ? [0, 18, -2, 12]
+          ? [-22, 18, -2, 12]
           : camIdx === 1
-            ? [-24, 0, -2, 12]
-            : [-22, 18, -2, 12]
+            ? [-18, 16, -12, 14]
+            : camIdx === 2
+              ? [-22, 18, -2, 14]
+              : [-54, -22, -16, 26]
         : camIdx === 3
           ? [-22, 18, -2, 14]
           : [-54, -22, -16, 26];
 
-    for (const p of snap.players) {
-      if (matchesFeed(p.floorIdx, p.x)) drawBlip(p, ...bounds);
-    }
-    if (matchesFeed(snap.stalker.floorIdx, snap.stalker.x)) {
-      drawBlip(snap.stalker, ...bounds);
-    }
-    if (snap.zombie && matchesFeed(snap.zombie.floorIdx, snap.zombie.x)) {
-      drawBlip(snap.zombie, ...bounds);
-    }
-    if (snap.dog && matchesFeed(snap.dog.floorIdx, snap.dog.x)) {
-      drawBlip(snap.dog, ...bounds);
-    }
-    for (const g of snap.ghosts) {
-      if (matchesFeed(g.floorIdx, g.x)) drawBlip(g, ...bounds);
+    if (!snapCanvas) {
+      for (const p of snap.players) {
+        if (matchesFeed(p.floorIdx, p.x)) drawBlip(p, ...bounds);
+      }
+      if (matchesFeed(snap.stalker.floorIdx, snap.stalker.x)) {
+        drawBlip(snap.stalker, ...bounds);
+      }
+      if (snap.zombie && matchesFeed(snap.zombie.floorIdx, snap.zombie.x)) {
+        drawBlip(snap.zombie, ...bounds);
+      }
+      if (snap.dog && matchesFeed(snap.dog.floorIdx, snap.dog.x)) {
+        drawBlip(snap.dog, ...bounds);
+      }
+      for (const g of snap.ghosts) {
+        if (matchesFeed(g.floorIdx, g.x)) drawBlip(g, ...bounds);
+      }
     }
 
+    if (placed) {
+      // Corner reticle overlay confirming Director custom camera lock
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.72)';
+      ctx.lineWidth = 1.2;
+      const m = 8;
+      ctx.beginPath();
+      ctx.moveTo(ox + 4, oy + 4 + m); ctx.lineTo(ox + 4, oy + 4); ctx.lineTo(ox + 4 + m, oy + 4);
+      ctx.moveTo(ox + w - 4 - m, oy + 4); ctx.lineTo(ox + w - 4, oy + 4); ctx.lineTo(ox + w - 4, oy + 4 + m);
+      ctx.moveTo(ox + 4, oy + h - 4 - m); ctx.lineTo(ox + 4, oy + h - 4); ctx.lineTo(ox + 4 + m, oy + h - 4);
+      ctx.moveTo(ox + w - 4 - m, oy + h - 4); ctx.lineTo(ox + w - 4, oy + h - 4); ctx.lineTo(ox + w - 4, oy + h - 4 - m);
+      ctx.stroke();
+    }
+
+    // Header gradient bar for crisp legibility over real 3D camera snapshots
+    ctx.fillStyle = 'rgba(0,0,0,0.52)';
+    ctx.fillRect(ox, oy, w, this.focusMode === 0 ? 16 : 22);
     // Blinking REC dot & feed header
     const recOn = Math.sin(snap.elapsed * 4) > -0.2;
     if (recOn) {
       ctx.fillStyle = '#ff4242';
       ctx.beginPath();
-      ctx.arc(ox + 10, oy + 10, 3, 0, Math.PI * 2);
+      ctx.arc(ox + 10, oy + (this.focusMode === 0 ? 8 : 11), 3, 0, Math.PI * 2);
       ctx.fill();
     }
-    ctx.fillStyle = isBloodMoon ? '#ffaaa4' : '#b8e8dc';
+    ctx.fillStyle = placed ? '#fde047' : isBloodMoon ? '#ffaaa4' : '#b8e8dc';
     ctx.font = this.focusMode === 0 ? 'bold 9px monospace' : 'bold 12px monospace';
     ctx.textAlign = 'left';
-    ctx.fillText(this.feeds[camIdx], ox + 17, oy + 13);
+    const labelText = placed
+      ? `CAM-${camIdx + 1} [${placed.x.toFixed(0)},${placed.y.toFixed(0)},${placed.z.toFixed(0)}]`
+      : this.feeds[camIdx];
+    ctx.fillText(labelText, ox + 17, oy + (this.focusMode === 0 ? 11 : 15));
 
     // Bottom status bar
     ctx.fillStyle = 'rgba(180,210,202,0.68)';

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Crosshair, DoorOpen, Gamepad2, Keyboard, Maximize2, SlidersHorizontal, Smartphone, Upload, Users, Volume2, VolumeX, X } from 'lucide-react';
+import { Clapperboard, Crosshair, DoorOpen, Gamepad2, Keyboard, Maximize2, SlidersHorizontal, Smartphone, Upload, Users, Volume2, VolumeX, X } from 'lucide-react';
 import {
   ActiveKeypadData,
   ClueNoteData,
@@ -37,6 +37,9 @@ export const MainMenuOverlay: React.FC<{
   onToggleFullscreen?: () => void;
   hasCheckpoint?: boolean;
   onContinueGame?: () => void;
+  devUnlocked?: boolean;
+  onDevTitleTap?: () => void;
+  onEnterDevDirector?: () => void;
 }> = ({
   strings,
   language,
@@ -50,6 +53,9 @@ export const MainMenuOverlay: React.FC<{
   onToggleFullscreen,
   hasCheckpoint = false,
   onContinueGame,
+  devUnlocked = false,
+  onDevTitleTap,
+  onEnterDevDirector,
 }) => (
   <div
     dir={language === 'ar' ? 'rtl' : 'ltr'}
@@ -73,11 +79,17 @@ export const MainMenuOverlay: React.FC<{
       className="my-auto w-full"
       contentClassName="flex flex-col items-center text-center py-1 px-1 w-full"
     >
-      <h1 className="font-display text-3xl sm:text-6xl [@media(max-height:460px)]:text-3xl font-bold text-[#eef4f1] leading-tight drop-shadow-[0_10px_35px_rgba(0,0,0,0.95)] text-balance">
+      <h1
+        onClick={onDevTitleTap}
+        className="font-display text-3xl sm:text-6xl [@media(max-height:460px)]:text-3xl font-bold text-[#eef4f1] leading-tight drop-shadow-[0_10px_35px_rgba(0,0,0,0.95)] text-balance select-none cursor-pointer"
+      >
         {strings.titleAr}
       </h1>
       <div className="w-24 sm:w-32 h-px bg-gradient-to-r from-transparent via-[rgba(195,216,208,0.52)] to-transparent my-1.5 sm:my-2" />
-      <p className="font-mono-num text-[11px] sm:text-sm tracking-[0.38em] text-[#9fb5ae] drop-shadow-[0_4px_12px_rgba(0,0,0,0.9)]">
+      <p
+        onClick={onDevTitleTap}
+        className="font-mono-num text-[11px] sm:text-sm tracking-[0.38em] text-[#9fb5ae] drop-shadow-[0_4px_12px_rgba(0,0,0,0.9)] select-none cursor-pointer"
+      >
         {strings.subtitleEn}
       </p>
 
@@ -151,11 +163,28 @@ export const MainMenuOverlay: React.FC<{
             <span>{language === 'ar' ? 'ملء الشاشة الكاملة ⛶' : 'Fullscreen ⛶'}</span>
           </button>
         )}
+        {devUnlocked && onEnterDevDirector && (
+          <button
+            type="button"
+            onClick={onEnterDevDirector}
+            className="w-full h-11 [@media(max-height:460px)]:h-9 rounded border-2 border-[#facc15] bg-gradient-to-r from-[#120d02] via-[#2b1f04] to-[#120d02] hover:brightness-115 active:scale-[0.98] text-[#fef08a] font-bold text-sm tracking-wide shadow-[0_0_20px_rgba(250,204,21,0.35)] transition-all whitespace-nowrap cursor-pointer flex items-center justify-center gap-2"
+          >
+            <Clapperboard className="w-4 h-4 text-[#facc15] shrink-0" />
+            <span>{language === 'ar' ? 'وضع المطوّر والمخرج 🎬' : 'Dev Director Mode 🎬'}</span>
+          </button>
+        )}
       </div>
     </DraggableScrollArea>
 
-    <div className="text-center text-[10px] sm:text-xs text-[#7d918b] shrink-0 pt-1">
-      {strings.controlsDesktopHint}
+    <div className="flex items-center justify-center gap-3 text-[10px] sm:text-xs text-[#7d918b] shrink-0 pt-1">
+      <span>{strings.controlsDesktopHint}</span>
+      <button
+        type="button"
+        onClick={onDevTitleTap}
+        className="font-mono-num text-[10px] text-[#6d827c] hover:text-[#9fb5ae] select-none cursor-pointer"
+      >
+        v1.4.0
+      </button>
     </div>
   </div>
 );
@@ -189,7 +218,21 @@ export const SettingsModal: React.FC<{
   onUploadIntroAudio: (file: File) => void;
   onUploadBgmAudio: (file: File) => void;
   onClose: () => void;
-}> = ({ strings, settings, onChange, onOpenHudCustomizer, onUploadIntroAudio, onUploadBgmAudio, onClose }) => {
+  devUnlocked?: boolean;
+  onDevTitleTap?: () => void;
+  onEnterDevDirector?: () => void;
+}> = ({
+  strings,
+  settings,
+  onChange,
+  onOpenHudCustomizer,
+  onUploadIntroAudio,
+  onUploadBgmAudio,
+  onClose,
+  devUnlocked = false,
+  onDevTitleTap,
+  onEnterDevDirector,
+}) => {
   const [rebindingKey, setRebindingKey] = useState<keyof MoveKeyBindings | null>(null);
 
   const handleRebindKeyDown = (e: React.KeyboardEvent, field: keyof MoveKeyBindings) => {
@@ -222,7 +265,21 @@ export const SettingsModal: React.FC<{
       onClick={(e) => e.stopPropagation()}
     >
       <div className="flex items-center justify-between pb-3 border-b border-[rgba(182,200,194,0.12)]">
-        <h2 className="text-lg font-bold text-[#e6efec]">{strings.settings}</h2>
+        <div className="flex items-center gap-2">
+          <h2
+            onClick={onDevTitleTap}
+            className="text-lg font-bold text-[#e6efec] select-none cursor-pointer"
+          >
+            {strings.settings}
+          </h2>
+          <button
+            type="button"
+            onClick={onDevTitleTap}
+            className="font-mono-num text-[10px] text-[#6e857e] hover:text-[#9fb5ae] select-none cursor-pointer"
+          >
+            v1.4.0
+          </button>
+        </div>
         <button
           type="button"
           onClick={onClose}
@@ -232,6 +289,17 @@ export const SettingsModal: React.FC<{
           <X className="w-5 h-5" />
         </button>
       </div>
+
+      {devUnlocked && onEnterDevDirector && (
+        <button
+          type="button"
+          onClick={onEnterDevDirector}
+          className="mt-3 w-full h-11 rounded border-2 border-[#facc15] bg-gradient-to-r from-[#120d02] via-[#2b1f04] to-[#120d02] hover:brightness-115 active:scale-[0.98] text-[#fef08a] font-bold text-sm shadow-[0_0_18px_rgba(250,204,21,0.32)] transition-all whitespace-nowrap cursor-pointer flex items-center justify-center gap-2"
+        >
+          <Clapperboard className="w-4 h-4 text-[#facc15] shrink-0" />
+          <span>{settings.language === 'ar' ? 'وضع المطوّر والمخرج 🎬' : 'Dev Director Mode 🎬'}</span>
+        </button>
+      )}
 
       <div className="space-y-4 mt-4">
         <div className="flex items-center justify-between gap-4">

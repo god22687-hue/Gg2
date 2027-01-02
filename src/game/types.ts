@@ -9,7 +9,58 @@ export type ScreenMode =
   | 'awakening'
   | 'playing'
   | 'escaped'
-  | 'caught';
+  | 'caught'
+  | 'dev_director';
+
+export type DevFlySpeed = 'slow' | 'normal' | 'fast';
+
+export type DevTeleportId =
+  | 'exterior'
+  | 'f1_entrance'
+  | 'f3_corridor'
+  | 'room_406'
+  | 'basement'
+  | 'rooftop'
+  | 'courtyard';
+
+export interface CctvCameraPlacement {
+  slot: 0 | 1 | 2 | 3;
+  labelAr: string;
+  labelEn: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+}
+
+export interface DevCameraKeyframe {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  duration: number;
+}
+
+export interface DevDirectorCameraReadout {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  previewActive: boolean;
+}
 
 export type GraphicsQuality = 'high' | 'medium' | 'low';
 

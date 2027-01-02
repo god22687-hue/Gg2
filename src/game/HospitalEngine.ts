@@ -162,6 +162,11 @@ import {
   DeathCause,
   DEFAULT_MOVE_KEY_BINDINGS,
   EmoteKind,
+  CctvCameraPlacement,
+  DevCameraKeyframe,
+  DevDirectorCameraReadout,
+  DevFlySpeed,
+  DevTeleportId,
   F_KEYS,
   FKeyCode,
   GraphicsQuality,
@@ -538,6 +543,25 @@ export class HospitalEngine {
   private nearbyGiveTargetName: string | null = null;
   private nearbyRobotId: string | null = null;
   private robotScreenTick = 0;
+
+  // === DEV DIRECTOR & FREE-CAM STUDIO STATE ===
+  private devFlySpeed: DevFlySpeed = 'normal';
+  private devVerticalInput = 0;
+  private readonly devPos = new THREE.Vector3(-26, 15.0, -32);
+  private devYaw = -0.58;
+  private devPitch = -0.22;
+  private devPreviewActive = false;
+  private devPreviewKeyframes: DevCameraKeyframe[] = [];
+  private devPreviewElapsed = 0;
+  private devPreviewTotal = 0;
+  private devPreviewCurve: THREE.CatmullRomCurve3 | null = null;
+  private devPreviewCumTimes: number[] = [];
+  private devPreviewOnEnd: (() => void) | null = null;
+  private readonly devCctvPlacements: (CctvCameraPlacement | null)[] = [null, null, null, null];
+  private readonly devCctvSnapshots: (HTMLCanvasElement | null)[] = [null, null, null, null];
+  private readonly devForward = new THREE.Vector3();
+  private readonly devTargetVec = new THREE.Vector3();
+  private static readonly DEV_CCTV_STORAGE_KEY = 'lastward_dev_cctv_placements_v1';
 
   private readonly ghosts: {
     model: GhostModel;
@@ -1180,6 +1204,8 @@ export class HospitalEngine {
     this.guardCctv.group.position.set(-41.05, 1.62, 16.2);
     this.guardCctv.group.rotation.y = Math.PI / 2;
     this.phase3.courtyardGroup.add(this.guardCctv.group);
+
+    this.loadSavedDevCctvPlacements();
 
     this.weather = new NightWeatherSystem(this.scene);
     this.footprints = createFootprintPool(this.scene);
@@ -3184,6 +3210,36 @@ export class HospitalEngine {
    * - Hides Basement B1 & Courtyard unless player is inside or crossing their doorway.
    */
   private updateCulling(): void {
+    if (this.mode === 'dev_director') {
+      const cx = this.camera.position.x;
+      const cy = this.camera.position.y;
+      const cz = this.camera.position.z;
+      const isOutside = cx < -18 || cz < -6 || cy > ROOF_Y + 0.4;
+      for (let f = 0; f < this.builtWorld.floorGroups.length; f++) {
+        const floorY = -f * 4.0;
+        this.builtWorld.floorGroups[f].visible = isOutside || Math.abs(floorY - cy) <= 7.0;
+      }
+      this.exterior.group.visible = isOutside || cy > -11.0;
+      this.phase3.courtyardGroup.visible = isOutside || cx < -14.0 || cy < -9.0;
+      this.phase3.basementGroup.visible = cy < -11.5;
+      this.rooftop.group.visible = cy > -1.0 || isOutside;
+      this.introFightersGroup.visible = this.rooftop.group.visible;
+      this.gorillaModel.group.visible = this.rooftop.group.visible && !this.gorillaDead;
+      this.zombieModel.group.visible = this.rooftop.group.visible || this.zombieActive;
+      this.stalkerModel.group.visible = this.phase3.basementGroup.visible;
+      this.bacteriaModel.group.visible = this.bacteriaCutsceneOnly;
+      for (const rb of this.robots) {
+        rb.group.visible = true;
+      }
+      for (const mn of this.mannequins) {
+        mn.group.visible = Math.abs(-mn.floorIdx * 4.0 - cy) <= 7.5;
+      }
+      for (const gh of this.ghosts) {
+        gh.model.group.visible = Math.abs(-gh.floorIdx * 4.0 - cy) <= 7.5;
+      }
+      return;
+    }
+
     const inStairwell = this.playerX > 16.2;
     const isMenuOrIntro = this.mode === 'menu' || this.mode === 'intro' || this.mode === 'awakening';
     const introShowMonsters = this.mode === 'intro' && this.introElapsed >= 6.0 && this.introElapsed < 9.0;
@@ -4945,10 +5001,16 @@ export class HospitalEngine {
   }
 
   addLookDelta(dx: number, dy: number): void {
-    if (this.mode !== 'playing' || this.paused) return;
+    if ((this.mode !== 'playing' && this.mode !== 'dev_director') || this.paused) return;
     const clampedDx = Math.max(-90, Math.min(90, dx));
     const clampedDy = Math.max(-90, Math.min(90, dy));
     const scale = 0.0038 * this.sensitivity;
+    if (this.mode === 'dev_director') {
+      if (this.devPreviewActive) return;
+      this.devYaw -= clampedDx * scale;
+      this.devPitch = THREE.MathUtils.clamp(this.devPitch - clampedDy * scale, -1.45, 1.45);
+      return;
+    }
     this.targetYaw -= clampedDx * scale;
     this.targetPitch = THREE.MathUtils.clamp(this.targetPitch - clampedDy * scale, -1.25, 1.22);
   }
@@ -6615,7 +6677,7 @@ export class HospitalEngine {
   };
 
   private readonly handleMouseMove = (e: MouseEvent) => {
-    if (this.mode !== 'playing' || this.paused) return;
+    if ((this.mode !== 'playing' && this.mode !== 'dev_director') || this.paused) return;
     if (this.controlMode === 'keyboard' && document.pointerLockElement === this.renderer.domElement) {
       this.addLookDelta(e.movementX, e.movementY);
       return;
@@ -6744,13 +6806,17 @@ export class HospitalEngine {
       } else if (this.mode === 'playing') {
         this.updateGameplay(scaledDt);
         this.updatePhase1WorldSystems(scaledDt);
+      } else if (this.mode === 'dev_director') {
+        this.updateDevDirector(dt);
       }
 
-      if (this.shoveShakeTimer > 0) {
-        this.shoveShakeTimer = Math.max(0, this.shoveShakeTimer - dt);
-        this.camShake.setMin(0.28);
+      if (this.mode !== 'dev_director') {
+        if (this.shoveShakeTimer > 0) {
+          this.shoveShakeTimer = Math.max(0, this.shoveShakeTimer - dt);
+          this.camShake.setMin(0.28);
+        }
+        this.camShake.apply(dt, this.camera);
       }
-      this.camShake.apply(dt, this.camera);
       this.updateFlashlight(scaledDt);
     }
 
@@ -9837,6 +9903,317 @@ export class HospitalEngine {
       }
     }
     this.activePrompt = found;
+  }
+
+  // === DEV DIRECTOR & FREE-CAM STUDIO METHODS ===
+  private loadSavedDevCctvPlacements(): void {
+    try {
+      const raw = window.localStorage.getItem(HospitalEngine.DEV_CCTV_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as (CctvCameraPlacement | null)[];
+      if (!Array.isArray(parsed)) return;
+      for (let i = 0; i < 4; i++) {
+        const p = parsed[i];
+        if (p && typeof p.x === 'number' && typeof p.y === 'number' && typeof p.z === 'number') {
+          this.devCctvPlacements[i] = p;
+          this.directorCctv.setCameraPlacement(i as 0 | 1 | 2 | 3, p, null);
+        }
+      }
+    } catch {
+      // ignore storage parse error
+    }
+  }
+
+  enterDevDirectorMode(): void {
+    this.clearIntroFallbackTimers();
+    this.audio.stopIntroSequence();
+    this.audio.stopGameplayBGM();
+    this.audio.stopBossOST(true);
+    this.mode = 'dev_director';
+    this.paused = false;
+    this.devPreviewActive = false;
+    this.devVerticalInput = 0;
+    this.joystickX = 0;
+    this.joystickY = 0;
+    this.keysHeld.clear();
+    this.blackoutAlpha = 0;
+    this.hudReady = false;
+    this.dangerLevel = 0;
+    this.shoveShakeTimer = 0;
+    this.introBoostHemi.intensity = 0.92;
+    this.introBoostDir.intensity = 1.05;
+    const fog = this.scene.fog as THREE.FogExp2 | null;
+    if (fog) {
+      fog.color.setHex(0x0b151e);
+      fog.density = 0.011;
+    }
+    this.teleportDevCamera('exterior');
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock?.();
+    }
+  }
+
+  exitDevDirectorMode(): void {
+    this.stopDevPreview();
+    this.devVerticalInput = 0;
+    this.joystickX = 0;
+    this.joystickY = 0;
+    this.keysHeld.clear();
+    this.setMode('menu');
+  }
+
+  setDevFlySpeed(speed: DevFlySpeed): void {
+    this.devFlySpeed = speed;
+  }
+
+  setDevVerticalInput(v: number): void {
+    this.devVerticalInput = Math.max(-1, Math.min(1, v));
+  }
+
+  teleportDevCamera(spot: DevTeleportId): void {
+    this.stopDevPreview();
+    switch (spot) {
+      case 'exterior':
+        this.devPos.set(-22, 13.5, -34);
+        this.devYaw = -0.52;
+        this.devPitch = -0.18;
+        break;
+      case 'f1_entrance':
+        this.devPos.set(-14.5, -12.0 + 1.85, 5.78);
+        this.devYaw = -Math.PI / 2;
+        this.devPitch = -0.04;
+        break;
+      case 'f3_corridor':
+        this.devPos.set(-11.0, -4.0 + 1.85, 5.78);
+        this.devYaw = -Math.PI / 2;
+        this.devPitch = -0.05;
+        break;
+      case 'room_406':
+        this.devPos.set(13.6, 1.82, 0.85);
+        this.devYaw = -Math.PI / 2;
+        this.devPitch = -0.04;
+        break;
+      case 'basement':
+        this.devPos.set(8.5, BASEMENT_Y + 2.35, 6.8);
+        this.devYaw = Math.PI * 0.62;
+        this.devPitch = -0.12;
+        break;
+      case 'rooftop':
+        this.devPos.set(11.5, ROOF_Y + 3.6, 7.6);
+        this.devYaw = 0.92;
+        this.devPitch = -0.16;
+        break;
+      case 'courtyard':
+        this.devPos.set(-34.0, COURTYARD_Y + 2.4, -7.8);
+        this.devYaw = 0.64;
+        this.devPitch = -0.08;
+        break;
+    }
+    this.camera.position.copy(this.devPos);
+    this.camera.rotation.order = 'YXZ';
+    this.camera.rotation.set(this.devPitch, this.devYaw, 0);
+    this.updateCulling();
+  }
+
+  getDevCameraReadout(): DevDirectorCameraReadout {
+    this.camera.getWorldDirection(this.devForward);
+    this.devTargetVec.copy(this.camera.position).addScaledVector(this.devForward, 10);
+    return {
+      x: Number(this.camera.position.x.toFixed(2)),
+      y: Number(this.camera.position.y.toFixed(2)),
+      z: Number(this.camera.position.z.toFixed(2)),
+      yaw: Number(this.devYaw.toFixed(3)),
+      pitch: Number(this.devPitch.toFixed(3)),
+      targetX: Number(this.devTargetVec.x.toFixed(2)),
+      targetY: Number(this.devTargetVec.y.toFixed(2)),
+      targetZ: Number(this.devTargetVec.z.toFixed(2)),
+      previewActive: this.devPreviewActive,
+    };
+  }
+
+  getDirectorCctvPlacements(): (CctvCameraPlacement | null)[] {
+    return this.devCctvPlacements.slice();
+  }
+
+  placeDirectorCctvCamera(slot: 0 | 1 | 2 | 3): CctvCameraPlacement {
+    const labels: [string, string][] = [
+      ['كاميرا 1 (الطابق 3)', 'CAM 1 (Floor 3)'],
+      ['كاميرا 2 (السطح)', 'CAM 2 (Rooftop)'],
+      ['كاميرا 3 (المواقف)', 'CAM 3 (Basement)'],
+      ['كاميرا 4 (الحوش)', 'CAM 4 (Courtyard)'],
+    ];
+    this.camera.getWorldDirection(this.devForward);
+    this.devTargetVec.copy(this.camera.position).addScaledVector(this.devForward, 10);
+    const placement: CctvCameraPlacement = {
+      slot,
+      labelAr: labels[slot][0],
+      labelEn: labels[slot][1],
+      x: Number(this.camera.position.x.toFixed(2)),
+      y: Number(this.camera.position.y.toFixed(2)),
+      z: Number(this.camera.position.z.toFixed(2)),
+      yaw: Number(this.devYaw.toFixed(3)),
+      pitch: Number(this.devPitch.toFixed(3)),
+      targetX: Number(this.devTargetVec.x.toFixed(2)),
+      targetY: Number(this.devTargetVec.y.toFixed(2)),
+      targetZ: Number(this.devTargetVec.z.toFixed(2)),
+    };
+    this.devCctvPlacements[slot] = placement;
+
+    // Capture a lightweight one-shot 192x108 real 3D snapshot onto a pooled 2D canvas
+    // so Room 406's monitor shows the exact live angle immediately at zero ongoing FPS cost!
+    let snapCanvas = this.devCctvSnapshots[slot];
+    if (!snapCanvas) {
+      snapCanvas = document.createElement('canvas');
+      snapCanvas.width = 192;
+      snapCanvas.height = 108;
+      this.devCctvSnapshots[slot] = snapCanvas;
+    }
+    const sCtx = snapCanvas.getContext('2d');
+    if (sCtx) {
+      this.renderer.render(this.scene, this.camera);
+      sCtx.drawImage(this.renderer.domElement, 0, 0, snapCanvas.width, snapCanvas.height);
+    }
+
+    this.directorCctv.setCameraPlacement(slot, placement, snapCanvas);
+    try {
+      window.localStorage.setItem(
+        HospitalEngine.DEV_CCTV_STORAGE_KEY,
+        JSON.stringify(this.devCctvPlacements),
+      );
+    } catch {
+      // ignore quota errors
+    }
+    return placement;
+  }
+
+  startDevPreview(keyframes: DevCameraKeyframe[], onEnd?: () => void): boolean {
+    if (keyframes.length < 2) return false;
+    this.devPreviewKeyframes = keyframes.slice();
+    this.devPreviewElapsed = 0;
+    this.devPreviewOnEnd = onEnd ?? null;
+    const pts = keyframes.map((k) => new THREE.Vector3(k.x, k.y, k.z));
+    this.devPreviewCurve = new THREE.CatmullRomCurve3(pts, false, 'catmullrom', 0.45);
+    this.devPreviewCumTimes = [0];
+    let total = 0;
+    for (let i = 0; i < keyframes.length - 1; i++) {
+      total += Math.max(0.5, keyframes[i].duration);
+      this.devPreviewCumTimes.push(total);
+    }
+    this.devPreviewTotal = Math.max(0.5, total);
+    this.devPreviewActive = true;
+    return true;
+  }
+
+  stopDevPreview(): void {
+    if (!this.devPreviewActive) return;
+    this.devPreviewActive = false;
+    this.devPreviewCurve = null;
+    const cb = this.devPreviewOnEnd;
+    this.devPreviewOnEnd = null;
+    cb?.();
+  }
+
+  private updateDevDirector(dt: number): void {
+    if (this.devPreviewActive && this.devPreviewCurve && this.devPreviewKeyframes.length >= 2) {
+      this.devPreviewElapsed += dt;
+      if (this.devPreviewElapsed >= this.devPreviewTotal) {
+        const last = this.devPreviewKeyframes[this.devPreviewKeyframes.length - 1];
+        this.devPos.set(last.x, last.y, last.z);
+        this.devYaw = last.yaw;
+        this.devPitch = last.pitch;
+        this.camera.position.copy(this.devPos);
+        this.camera.rotation.order = 'YXZ';
+        this.camera.rotation.set(this.devPitch, this.devYaw, 0);
+        this.updateCulling();
+        this.stopDevPreview();
+        return;
+      }
+
+      // Segment interpolation respecting each keyframe's custom Duration in seconds
+      let seg = 0;
+      while (
+        seg < this.devPreviewCumTimes.length - 2 &&
+        this.devPreviewElapsed > this.devPreviewCumTimes[seg + 1]
+      ) {
+        seg++;
+      }
+      const t0 = this.devPreviewCumTimes[seg];
+      const t1 = this.devPreviewCumTimes[seg + 1];
+      const localU = THREE.MathUtils.clamp((this.devPreviewElapsed - t0) / Math.max(0.01, t1 - t0), 0, 1);
+      const smoothU = localU * localU * (3 - 2 * localU);
+      const globalU = (seg + smoothU) / Math.max(1, this.devPreviewKeyframes.length - 1);
+      this.devPreviewCurve.getPointAt(THREE.MathUtils.clamp(globalU, 0, 1), this.devPos);
+
+      const kfA = this.devPreviewKeyframes[seg];
+      const kfB = this.devPreviewKeyframes[seg + 1];
+      // Shortest-angle yaw lerp
+      let dyaw = kfB.yaw - kfA.yaw;
+      while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+      while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+      this.devYaw = kfA.yaw + dyaw * smoothU;
+      this.devPitch = THREE.MathUtils.lerp(kfA.pitch, kfB.pitch, smoothU);
+      this.camera.position.copy(this.devPos);
+      this.camera.rotation.order = 'YXZ';
+      this.camera.rotation.set(this.devPitch, this.devYaw, 0);
+      this.updateCulling();
+      return;
+    }
+
+    // No-Clip Free-Cam manual flight (virtual joystick + WASD/Arrows + vertical buttons)
+    let moveFwd = -this.joystickY;
+    let moveRight = this.joystickX;
+    let moveUp = this.devVerticalInput;
+
+    if (this.keysHeld.has('KeyW') || this.keysHeld.has('ArrowUp')) moveFwd += 1;
+    if (this.keysHeld.has('KeyS') || this.keysHeld.has('ArrowDown')) moveFwd -= 1;
+    if (this.keysHeld.has('KeyD') || this.keysHeld.has('ArrowRight')) moveRight += 1;
+    if (this.keysHeld.has('KeyA') || this.keysHeld.has('ArrowLeft')) moveRight -= 1;
+    if (this.keysHeld.has('Space') || this.keysHeld.has('KeyE')) moveUp += 1;
+    if (this.keysHeld.has('ShiftLeft') || this.keysHeld.has('KeyQ') || this.keysHeld.has('KeyC')) moveUp -= 1;
+
+    moveFwd = THREE.MathUtils.clamp(moveFwd, -1, 1);
+    moveRight = THREE.MathUtils.clamp(moveRight, -1, 1);
+    moveUp = THREE.MathUtils.clamp(moveUp, -1, 1);
+
+    const speed =
+      this.devFlySpeed === 'slow' ? 2.8 : this.devFlySpeed === 'fast' ? 18.0 : 7.5;
+
+    this.camera.rotation.order = 'YXZ';
+    this.camera.rotation.set(this.devPitch, this.devYaw, 0);
+    this.camera.getWorldDirection(this.devForward);
+    _right.crossVectors(this.devForward, _up).normalize();
+
+    if (Math.abs(moveFwd) > 0.01) {
+      this.devPos.addScaledVector(this.devForward, moveFwd * speed * dt);
+    }
+    if (Math.abs(moveRight) > 0.01) {
+      this.devPos.addScaledVector(_right, moveRight * speed * dt);
+    }
+    if (Math.abs(moveUp) > 0.01) {
+      this.devPos.y += moveUp * speed * dt;
+    }
+
+    this.camera.position.copy(this.devPos);
+    // Keep culling responsive across floors/basement/rooftop/exterior as the director flies
+    this.updateCulling();
+    // Refresh Room 406 monitor when flying near it
+    if (this.camera.position.distanceTo(this.directorCctv.group.position) < 9.5) {
+      this.directorCctv.update(this.elapsed, {
+        elapsed: this.elapsed,
+        players: [],
+        stalker: { x: this.stalkerX, z: this.stalkerZ, floorIdx: this.stalkerFloorIdx, color: '#ff4242', size: 6 },
+        zombie: this.zombieActive
+          ? { x: this.zombieX, z: this.zombieZ, floorIdx: this.zombieFloorIdx, color: '#f97316', size: 6 }
+          : null,
+        dog: this.phase3.guardDog
+          ? { x: this.phase3.guardDog.x, z: this.phase3.guardDog.z, floorIdx: COURTYARD_FLOOR_IDX, color: '#fbbf24', size: 4.5 }
+          : null,
+        ghosts: [],
+        wingPowered: this.wingSys.fuseBoxes.map((b) => b.powered),
+        moonPhase: this.weather.moonPhase,
+        weatherType: this.weather.weatherType,
+      });
+    }
   }
 
   private updateFlashlight(dt: number): void {
